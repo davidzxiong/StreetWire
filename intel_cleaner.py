@@ -13,7 +13,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from intel_config import BUCKET_PRIORITY, EntityIndex
 
 _TAG_RE = re.compile(r"<[^>]+>")
-_BR_RE = re.compile(r"<\s*br\s*/?>|<\s*/\s*(?:p|div|li)\s*>", re.IGNORECASE)
+_BLOCK_BREAK_RE = re.compile(r"<\s*/?\s*(?:p|h[1-6]|blockquote|section|article)\b[^>]*>", re.IGNORECASE)
+_BR_RE = re.compile(r"<\s*br\s*/?>|<\s*/?\s*(?:div|li)\b[^>]*>", re.IGNORECASE)
 _URL_RE = re.compile(r"https?://[^\s<>\"'）)】]+")
 _TRACK_PARAMS = {"s", "t", "ref_src", "ref_url", "fbclid", "gclid", "spm", "from", "src"}
 _CLS_PREFIX_RE = re.compile(r"(?:财联社|金十数据|华尔街见闻)\d{1,2}月\d{1,2}日[电讯][，,]?")
@@ -39,6 +40,7 @@ def normalize_text(raw: str | None) -> str:
     if not raw:
         return ""
     text = html.unescape(str(raw))
+    text = _BLOCK_BREAK_RE.sub("\n\n", text)
     text = _BR_RE.sub("\n", text)
     text = _TAG_RE.sub("", text)
     text = html.unescape(text)
@@ -177,3 +179,66 @@ def best_bucket_of(hits: list[SymbolHit]) -> str | None:
     if not hits:
         return None
     return min((h.bucket for h in hits), key=lambda b: BUCKET_PRIORITY.get(b, 9))
+
+
+_LATIN_LETTER_RE = re.compile(r"[A-Za-z]")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?。！？])\s+")
+
+
+def detect_language(text: str | None) -> str:
+    """启发式语种识别：返回 'zh' / 'en' / 'other'。"""
+    stripped = _URL_RE.sub("", text or "").strip()
+    if not stripped:
+        return "other"
+    cjk_n = len(_CJK_RE.findall(stripped))
+    latin_n = len(_LATIN_LETTER_RE.findall(stripped))
+    total = cjk_n + latin_n
+    if total == 0:
+        return "other"
+    if cjk_n >= 10 or (cjk_n > 0 and (cjk_n / total) >= 0.15):
+        return "zh"
+    if latin_n >= 6 or (latin_n > cjk_n and latin_n >= 3):
+        return "en"
+    return "other"
+
+
+def _pack_long_line(line: str, max_chunk_chars: int) -> list[str]:
+    if len(line) <= max_chunk_chars:
+        return [line]
+    sents = [s.strip() for s in _SENTENCE_SPLIT_RE.split(line) if s.strip()]
+    if len(sents) <= 1:
+        return [line[i:i + max_chunk_chars].strip()
+                for i in range(0, len(line), max_chunk_chars) if line[i:i + max_chunk_chars].strip()]
+    chunks: list[str] = []
+    cur = ""
+    for sent in sents:
+        if len(sent) > max_chunk_chars:
+            if cur:
+                chunks.append(cur)
+                cur = ""
+            chunks.extend(_pack_long_line(sent, max_chunk_chars))
+        elif not cur:
+            cur = sent
+        elif len(cur) + 1 + len(sent) <= max_chunk_chars:
+            cur = f"{cur} {sent}"
+        else:
+            chunks.append(cur)
+            cur = sent
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def split_paragraphs(text: str | None, max_chunk_chars: int = 900) -> list[str]:
+    """按空行切分段落，超长段落按单换行与句界拆分，供逐段对齐翻译。"""
+    if not text:
+        return []
+    blocks = [b.strip() for b in re.split(r"\n\s*\n", str(text).strip()) if b.strip()]
+    out: list[str] = []
+    for blk in blocks:
+        if len(blk) <= max_chunk_chars:
+            out.append(blk)
+            continue
+        for ln in (s.strip() for s in blk.split("\n") if s.strip()):
+            out.extend(_pack_long_line(ln, max_chunk_chars))
+    return out

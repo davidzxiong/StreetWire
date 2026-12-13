@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from intel_cleaner import compute_importance, hamming, simhash_from_hex
+from intel_cleaner import compute_importance, detect_language, hamming, simhash_from_hex
 from intel_config import BUCKET_PRIORITY, DEFAULT_DB_PATH, sanitize_url
 
 TZ_CN = timezone(timedelta(hours=8))
@@ -94,7 +94,12 @@ CREATE TABLE IF NOT EXISTS intel_items (
     llm_summary TEXT,
     llm_event_key TEXT,
     llm_polarity TEXT,
-    llm_payload_json TEXT
+    llm_payload_json TEXT,
+    lang TEXT,
+    title_zh TEXT,
+    translated_text TEXT,
+    translated_pairs_json TEXT,
+    translation_engine TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_items_pub ON intel_items(published_at);
@@ -156,13 +161,26 @@ END;
 """
 
 
+def backfill_languages(conn: sqlite3.Connection) -> int:
+    rows = conn.execute(
+        "SELECT id, title, clean_text FROM intel_items WHERE lang IS NULL OR lang=''"
+    ).fetchall()
+    for r in rows:
+        body = ((r["title"] or "") + "\n" + (r["clean_text"] or "")).strip()
+        conn.execute("UPDATE intel_items SET lang=? WHERE id=?", (detect_language(body), r["id"]))
+    return len(rows)
+
+
 def init_db(db_path: str | Path | None = None) -> Path:
     target = Path(db_path) if db_path else DEFAULT_DB_PATH
     with get_connection(target) as conn:
         conn.executescript(SCHEMA)
         cols = {r["name"] for r in conn.execute("PRAGMA table_info(intel_items)")}
-        if "evidence_url" not in cols:
-            conn.execute("ALTER TABLE intel_items ADD COLUMN evidence_url TEXT")
+        for col in ("evidence_url", "lang", "title_zh", "translated_text",
+                    "translated_pairs_json", "translation_engine"):
+            if col not in cols:
+                conn.execute(f"ALTER TABLE intel_items ADD COLUMN {col} TEXT")
+        backfill_languages(conn)
     return target
 
 
@@ -260,7 +278,7 @@ _ITEM_COLS = [
     "item_uid", "source_id", "platform", "author_name", "source_tier", "published_at", "fetched_at",
     "title", "raw_text", "clean_text", "url", "media_urls_json", "metrics_json", "content_hash", "simhash",
     "dup_of_id", "matched_symbols_json", "matched_sectors_json", "tier_weight", "boost", "best_bucket",
-    "has_sector", "importance_score", "llm_status",
+    "has_sector", "importance_score", "llm_status", "lang",
 ]
 
 
@@ -398,9 +416,9 @@ def _row_to_item(r: sqlite3.Row) -> dict[str, Any]:
     d = dict(r)
     for k_json, k_out in (("matched_symbols_json", "symbols"), ("matched_sectors_json", "sectors"),
                           ("media_urls_json", "media_urls"), ("metrics_json", "metrics"),
-                          ("llm_payload_json", "llm_payload")):
+                          ("llm_payload_json", "llm_payload"), ("translated_pairs_json", "translated_pairs")):
         raw = d.pop(k_json, None)
-        default = {} if k_out == "metrics" else (None if k_out == "llm_payload" else [])
+        default = {} if k_out == "metrics" else (None if k_out in ("llm_payload", "translated_pairs") else [])
         try:
             d[k_out] = json.loads(raw) if raw else default
         except ValueError:
@@ -531,13 +549,62 @@ def query_pending_enrichment(conn: sqlite3.Connection, *, min_score: float = 40.
 
 def update_llm_result(conn: sqlite3.Connection, item_id: int, *, status: str,
                       summary: str | None, event_key: str | None, polarity: str | None,
-                      payload: dict[str, Any] | None) -> None:
+                      payload: dict[str, Any] | None,
+                      title_zh: str | None = None,
+                      translated_text: str | None = None,
+                      translation_engine: str | None = None) -> None:
     conn.execute(
         """UPDATE intel_items SET llm_status=?, llm_summary=?, llm_event_key=?,
-           llm_polarity=?, llm_payload_json=? WHERE id=?""",
+           llm_polarity=?, llm_payload_json=?,
+           title_zh=COALESCE(?, title_zh),
+           translated_text=CASE WHEN translated_pairs_json IS NULL AND ? IS NOT NULL THEN ? ELSE translated_text END,
+           translation_engine=CASE WHEN translated_pairs_json IS NULL AND ? IS NOT NULL THEN ? ELSE translation_engine END
+           WHERE id=?""",
         (status, summary, event_key, polarity,
-         json.dumps(payload, ensure_ascii=False) if payload is not None else None, item_id),
+         json.dumps(payload, ensure_ascii=False) if payload is not None else None,
+         title_zh or None,
+         translated_text or None, translated_text or None,
+         translation_engine or None, translation_engine or None,
+         item_id),
     )
+
+
+def update_translation(conn: sqlite3.Connection, item_id: int, *,
+                       title_zh: str | None = None,
+                       translated_text: str | None = None,
+                       pairs: list[dict[str, Any]] | None = None,
+                       engine: str | None = None) -> bool:
+    row = conn.execute("SELECT id FROM intel_items WHERE id=?", (item_id,)).fetchone()
+    if not row:
+        return False
+    sets, args = [], []
+    if title_zh is not None:
+        sets.append("title_zh=?")
+        args.append(title_zh)
+    if translated_text is not None:
+        sets.append("translated_text=?")
+        args.append(translated_text)
+    if pairs is not None:
+        sets.append("translated_pairs_json=?")
+        args.append(json.dumps(pairs, ensure_ascii=False))
+    if engine is not None:
+        sets.append("translation_engine=?")
+        args.append(engine)
+    if sets:
+        conn.execute(f"UPDATE intel_items SET {', '.join(sets)} WHERE id=?", args + [item_id])
+    return True
+
+
+def query_pending_translation(conn: sqlite3.Connection, *, min_score: float = 0.0,
+                              limit: int = 20, include_translated: bool = False) -> list[dict[str, Any]]:
+    cond = "" if include_translated else "AND (translated_text IS NULL OR translated_text='')"
+    rows = conn.execute(
+        f"""SELECT * FROM intel_items
+            WHERE dup_of_id IS NULL AND lang='en' AND importance_score>=? {cond}
+            ORDER BY importance_score DESC, published_at DESC LIMIT ?""",
+        [min_score, max(1, min(int(limit), 100))],
+    ).fetchall()
+    return [_row_to_item(r) for r in rows]
 
 
 # --------------------------------------------------------------------------- stats

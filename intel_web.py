@@ -18,9 +18,10 @@ import intel_analytics as analytics
 import intel_config as config
 import intel_llm
 import intel_store as store
+import intel_translator
 from providers import intel_browser, intel_ocr
 
-MAX_BODY = 64 * 1024
+MAX_BODY = 512 * 1024
 MAX_OCR_BODY = 10 * 1024 * 1024
 _MEDIA_NAME_RE = re.compile(r"^[A-Za-z0-9_\-]+\.(png|jpg|jpeg|webp|bmp)$")
 _MIME_BY_EXT = {
@@ -309,7 +310,7 @@ def make_server(port: int = 8765, db_path: Any = None, sources_path: Any = None,
                 if not u.path.startswith("/api/"):
                     raise ApiError(404, "not found")
                 limit_bytes = MAX_OCR_BODY if u.path == "/api/inbox/ocr" else MAX_BODY
-                body = self._body(limit_bytes) if method in ("POST", "PATCH") else {}
+                body = self._body(limit_bytes) if method in ("POST", "PATCH", "PUT") else {}
                 out = self._route(method, u.path, qs, body)
                 self._send(200, out)
             except ApiError as exc:
@@ -337,6 +338,9 @@ def make_server(port: int = 8765, db_path: Any = None, sources_path: Any = None,
         def do_PATCH(self) -> None:
             self._dispatch("PATCH")
 
+        def do_PUT(self) -> None:
+            self._dispatch("PUT")
+
         def do_DELETE(self) -> None:
             self._dispatch("DELETE")
 
@@ -361,7 +365,61 @@ def make_server(port: int = 8765, db_path: Any = None, sources_path: Any = None,
             if method == "GET" and m:
                 with store.get_connection(db_path) as conn:
                     return {"items": store.get_duplicates(conn, int(m.group(1)))}
+            m = re.fullmatch(r"/api/items/(\d+)/translate", path)
+            if method == "POST" and m:
+                res = intel_translator.translate_item_by_id(
+                    int(m.group(1)),
+                    force=bool(body.get("force", False)),
+                    also_enrich=bool(body.get("also_enrich", True)),
+                    db_path=db_path,
+                    sources_path=sources_path,
+                    secrets_dir=secrets_dir,
+                )
+                if res.get("status") == "NOT_FOUND":
+                    raise ApiError(404, res.get("message") or "条目不存在")
+                if res.get("item"):
+                    self._attach_price_ctx([res["item"]])
+                return {"ok": res.get("status") == "OK", **res}
+            m = re.fullmatch(r"/api/items/(\d+)/translation", path)
+            if method == "PUT" and m:
+                item_id = int(m.group(1))
+                title_zh = str(body["title_zh"]).strip()[:160] if body.get("title_zh") is not None else None
+                trans_text = str(body["translated_text"]).strip() if body.get("translated_text") is not None else None
+                raw_pairs = body.get("pairs")
+                pairs: list[dict[str, Any]] | None = None
+                if isinstance(raw_pairs, list):
+                    pairs = []
+                    for idx, entry in enumerate(raw_pairs):
+                        if not isinstance(entry, dict):
+                            continue
+                        pairs.append({
+                            "i": int(entry.get("i", idx)),
+                            "en": str(entry.get("en") or ""),
+                            "zh": str(entry.get("zh") or ""),
+                        })
+                    if trans_text is None and pairs:
+                        trans_text = "\n\n".join(p["zh"] or p["en"] for p in pairs)
+                engine = str(body.get("engine") or "chrome_local")[:64]
+                with store.get_connection(db_path) as conn:
+                    if not store.update_translation(
+                        conn, item_id,
+                        title_zh=title_zh,
+                        translated_text=trans_text,
+                        pairs=pairs,
+                        engine=engine,
+                    ):
+                        raise ApiError(404, "条目不存在")
+                    item = store.get_item(conn, item_id)
+                self._attach_price_ctx([item])
+                return {"ok": True, "item": item}
             m = re.fullmatch(r"/api/items/(\d+)", path)
+            if method == "GET" and m:
+                with store.get_connection(db_path) as conn:
+                    item = store.get_item(conn, int(m.group(1)))
+                if not item:
+                    raise ApiError(404, "条目不存在")
+                self._attach_price_ctx([item])
+                return {"item": item}
             if method == "PATCH" and m:
                 allowed = {k: body[k] for k in ("is_read", "is_starred", "verify_status", "user_note", "evidence_url") if k in body}
                 with store.get_connection(db_path) as conn:

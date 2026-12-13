@@ -44,7 +44,10 @@ def cmd_fetch(args) -> int:
 
 
 def cmd_status(_args) -> int:
+    import intel_llm
+
     cfg = config.load_sources()
+    llm_cfg = intel_llm.load_llm_config(cfg)
     store.init_db()
     with store.get_connection() as conn:
         store.sync_sources(conn, cfg)
@@ -53,6 +56,11 @@ def cmd_status(_args) -> int:
         st = store.stats(conn)
     print(f"DB: {config.DEFAULT_DB_PATH}  条目 {st['total_items']}（主条目 {st['master_items']}，未读 {st['unread']}）")
     print(f"playwright: {'可用' if intel_browser.playwright_available() else '未安装'} | 浏览器: {cfg['meta'].get('browser_channel')}")
+    chain = " -> ".join(
+        f"{p['name']}({'已配Key' if p['has_api_key'] else '未配Key'})"
+        for p in (llm_cfg.get("providers") or [])
+    ) or "未配置"
+    print(f"LLM 链路: {chain}")
     _ctx, gen = config.load_price_context()
     print(f"Price-In 快照时间: {gen or '无'}")
     print(f"{'信源':<24}{'等级':<5}{'启用':<5}{'模式':<10}{'熔断':<20}{'条数':>6}  最后拉取 / 错误")
@@ -83,13 +91,14 @@ def render_brief(rows: list[dict], runs: list[dict], hours: float, price_ctx: di
             pc = price_ctx.get(x["code"])
             extra = f" {pc['pct']:+.2f}%" if pc and pc.get("pct") is not None else ""
             sy.append(f"{x['display']}[{x['bucket']}]{extra}")
-        text = " ".join(it["clean_text"].split())
-        title = (it.get("title") or "").strip()
+        text = " ".join((it.get("translated_text") or it["clean_text"]).split())
+        title = (it.get("title_zh") or it.get("title") or "").strip()
         if title and title not in text[: len(title) + 4]:
             text = f"【{title}】{text}"
         if it.get("llm_summary"):
             pol = f"[{it['llm_polarity']}] " if it.get("llm_polarity") else ""
-            text = f"{pol}{it['llm_summary']}"
+            zh_prefix = f"【{it['title_zh']}】" if it.get("title_zh") and it["title_zh"] not in it["llm_summary"] else ""
+            text = f"{pol}{zh_prefix}{it['llm_summary']}"
         text = text[:200]
         t = it["published_at"][5:16].replace("T", " ")
         return (f"- [{it['source_tier']}][{it['platform']} {it['author_name']}] {t} | {it['importance_score']} | "
@@ -130,8 +139,10 @@ def export_brief(hours: float, tiers: list[str], min_score: float = 0, db_path=N
     target_dir.mkdir(parents=True, exist_ok=True)
     out = target_dir / "rumor_brief.md"
     out.write_text(md, encoding="utf-8")
-    snap = [{k: r[k] for k in ("id", "source_id", "platform", "source_tier", "published_at", "title", "clean_text", "url",
-                               "importance_score", "cluster_source_count", "symbols", "sectors")} for r in rows]
+    snap = [{k: r.get(k) for k in ("id", "source_id", "platform", "source_tier", "published_at", "lang",
+                                   "title", "title_zh", "clean_text", "translated_text", "translation_engine",
+                                   "llm_summary", "llm_polarity", "url",
+                                   "importance_score", "cluster_source_count", "symbols", "sectors")} for r in rows]
     (target_dir / "rumor_snapshot.json").write_text(
         json.dumps({"generated_at": datetime.now().isoformat(timespec="seconds"), "hours": hours, "items": snap},
                    ensure_ascii=False, indent=2), encoding="utf-8")
@@ -193,6 +204,29 @@ def cmd_enrich(args) -> int:
         mode=args.mode, limit=args.limit, min_score=args.min_score, include_rule=args.include_rule,
     )
     print(f"加工完成: status={res['status']} mode={res['mode']} processed={res['processed']} errors={res['errors']}")
+    if res.get("message"):
+        print(res["message"])
+    if res.get("last_error"):
+        print("最近错误:", res["last_error"])
+    return 0 if res["status"] in ("OK", "PARTIAL") else 1
+
+
+def cmd_translate(args) -> int:
+    import intel_translator
+
+    if args.item_id is not None:
+        res = intel_translator.translate_item_by_id(
+            args.item_id, force=args.force, also_enrich=not args.no_enrich,
+        )
+        print(f"单条翻译: id={args.item_id} status={res['status']} cached={res.get('cached', False)} engine={res.get('engine') or '-'}")
+        if res.get("message"):
+            print(res["message"])
+        return 0 if res["status"] == "OK" else 1
+
+    res = intel_translator.run_translation(
+        limit=args.limit, min_score=args.min_score, force=args.force, also_enrich=not args.no_enrich,
+    )
+    print(f"批量翻译: status={res['status']} processed={res['processed']} errors={res['errors']}")
     if res.get("message"):
         print(res["message"])
     if res.get("last_error"):
@@ -323,6 +357,13 @@ def build_parser() -> argparse.ArgumentParser:
     en.add_argument("--min-score", type=float, default=40.0)
     en.add_argument("--include-rule", action="store_true")
     en.set_defaults(fn=cmd_enrich)
+    tr = sub.add_parser("translate", help="四期英文情报双语翻译与摘要")
+    tr.add_argument("--item-id", type=int, default=None, help="指定单条条目 ID")
+    tr.add_argument("--limit", type=int, default=10)
+    tr.add_argument("--min-score", type=float, default=45.0)
+    tr.add_argument("--force", action="store_true")
+    tr.add_argument("--no-enrich", action="store_true", help="仅翻译，不同步生成 LLM 摘要")
+    tr.set_defaults(fn=cmd_translate)
     lb = sub.add_parser("leaderboard", help="三期信源胜率排行榜")
     lb.add_argument("--json", action="store_true")
     lb.set_defaults(fn=cmd_leaderboard)

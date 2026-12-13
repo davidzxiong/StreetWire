@@ -3,19 +3,33 @@
     "version": "p3.0",
     "browser_channel": "chrome",
     "browser_profile_dir": "secrets/browser_profile",
-    "browser_headless": false,
+    "browser_headless": true,
     "default_lookback_hours": 24,
     "simhash_max_distance": 6,
     "simhash_window_hours": 48,
     "rate_limit_cooldown_minutes": 60,
     "llm_enrichment": {
-      "enabled": false,
-      "provider": "openai_compatible",
-      "base_url": "https://api.openai.com/v1",
-      "model": "gpt-4o-mini",
-      "api_key_env": "STREETWIRE_LLM_API_KEY",
+      "enabled": true,
       "min_importance_score": 40,
-      "batch_size": 20
+      "batch_size": 20,
+      "auto_translate_min_score": 45,
+      "short_text_threshold": 280,
+      "providers": [
+        {
+          "name": "gemini_free",
+          "provider": "openai_compatible",
+          "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+          "model": "gemini-2.5-flash",
+          "api_key_env": "GEMINI_API_KEY"
+        },
+        {
+          "name": "deepseek",
+          "provider": "openai_compatible",
+          "base_url": "https://api.deepseek.com/v1",
+          "model": "deepseek-chat",
+          "api_key_env": "DEEPSEEK_API_KEY"
+        }
+      ]
     }
   },
   "tier_definitions": {

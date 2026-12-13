@@ -17,7 +17,7 @@ from providers.intel_base import FetchResult, IntelRecord, jitter_sleep
 PW_MISSING_MSG = "未安装 playwright：python -m pip install playwright"
 
 
-def _record_to_item(rec: IntelRecord, *, text: str, title: str, tier: str, tier_weight: float,
+def _record_to_item(rec: IntelRecord, *, text: str, title: str, lang: str, tier: str, tier_weight: float,
                     hits: list, sectors: list[str], chash: str, shash: int | None, now_iso: str) -> dict[str, Any]:
     best = cleaner.best_bucket_of(hits)
     syms = [{"code": h.code, "name": h.name, "bucket": h.bucket, "keyword": h.keyword,
@@ -33,7 +33,7 @@ def _record_to_item(rec: IntelRecord, *, text: str, title: str, tier: str, tier_
         "matched_sectors_json": json.dumps(sectors, ensure_ascii=False), "tier_weight": tier_weight,
         "boost": rec.boost, "best_bucket": best, "has_sector": 1 if sectors else 0,
         "importance_score": cleaner.compute_importance(tier_weight, best, bool(sectors), 1, rec.boost),
-        "llm_status": "pending", "_syms": syms,
+        "llm_status": "pending", "lang": lang, "_syms": syms,
     }
 
 
@@ -58,9 +58,10 @@ def ingest_records(conn, records: list[IntelRecord], source_cfg: dict[str, Any],
             body = (title + "\n" + text) if title else text
         chash = cleaner.content_hash(body)
         shash = cleaner.simhash64(body)
+        lang = cleaner.detect_language(body)
         hits = cleaner.match_entities(body, index, rec.native_symbols)
         sectors = cleaner.match_sectors(body, index)
-        item = _record_to_item(rec, text=text, title=title, tier=source_cfg["tier"], tier_weight=tier_weight,
+        item = _record_to_item(rec, text=text, title=title, lang=lang, tier=source_cfg["tier"], tier_weight=tier_weight,
                                hits=hits, sectors=sectors, chash=chash, shash=shash, now_iso=now_iso)
         syms = item.pop("_syms")
         master = store.find_by_hash(conn, chash, since)
@@ -105,7 +106,7 @@ def run_fetch(*, platform: str | None = None, source_id: str | None = None, incl
     cooldown_min = float(meta.get("rate_limit_cooldown_minutes", 60))
     lookback = float(meta.get("default_lookback_hours", 24))
     if headless is None:
-        headless = bool(meta.get("browser_headless", False))
+        headless = bool(meta.get("browser_headless", True))
     notify = progress or (lambda _e: None)
 
     store.init_db(db_path)
