@@ -195,7 +195,7 @@ def detect_language(text: str | None) -> str:
     total = cjk_n + latin_n
     if total == 0:
         return "other"
-    if cjk_n >= 10 or (cjk_n > 0 and (cjk_n / total) >= 0.15):
+    if (cjk_n >= 10 and (cjk_n / total) >= 0.10) or (cjk_n > 0 and (cjk_n / total) >= 0.15):
         return "zh"
     if latin_n >= 6 or (latin_n > cjk_n and latin_n >= 3):
         return "en"

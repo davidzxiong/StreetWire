@@ -162,6 +162,10 @@ def load_llm_config(sources_cfg: dict[str, Any] | None = None,
         "batch_size": int(meta_cfg.get("batch_size", 20)),
         "auto_translate_min_score": float(meta_cfg.get("auto_translate_min_score", 45.0)),
         "short_text_threshold": int(meta_cfg.get("short_text_threshold", 280)),
+        "auto_triage_on_fetch": bool(meta_cfg.get("auto_triage_on_fetch", True)),
+        "short_batch_size": max(1, min(int(meta_cfg.get("short_batch_size", 12)), 20)),
+        "triage_lookback_hours": float(meta_cfg.get("triage_lookback_hours", 24.0)),
+        "pretranslate_holdings_long": bool(meta_cfg.get("pretranslate_holdings_long", True)),
         "api_key": primary["api_key"],
         "has_api_key": bool(active_providers),
         "key_source": primary["key_source"],
@@ -182,11 +186,30 @@ def sanitize_llm_config(obj: Any) -> Any:
     return obj
 
 
-def call_chat_completion(messages: list[dict[str, str]], llm_cfg: dict[str, Any], *,
-                         temperature: float = 0.1, timeout: float = 45.0,
-                         failed_providers: set[str] | None = None,
-                         opener: Any = None) -> tuple[str, dict[str, Any]]:
-    """依次尝试已配置 Provider（如 Gemini Free -> DeepSeek），限流/鉴权/5xx 自动切换兜底。"""
+def _extract_http_error_detail(exc: urllib.error.HTTPError) -> str:
+    try:
+        raw = exc.read().decode("utf-8", errors="replace").strip()
+    except Exception:
+        return ""
+    if not raw:
+        return ""
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list) and parsed:
+            parsed = parsed[0]
+        if isinstance(parsed, dict):
+            err = parsed.get("error")
+            if isinstance(err, dict) and err.get("message"):
+                return " ".join(str(err["message"]).split())
+            if parsed.get("message"):
+                return " ".join(str(parsed["message"]).split())
+    except ValueError:
+        pass
+    return " ".join(raw.split())[:200]
+
+
+def _resolve_candidates(llm_cfg: dict[str, Any],
+                        failed_providers: set[str] | None = None) -> list[dict[str, Any]]:
     raw_cands = llm_cfg.get("active_providers")
     if isinstance(raw_cands, list):
         candidates = [p for p in raw_cands if p.get("api_key")]
@@ -199,13 +222,29 @@ def call_chat_completion(messages: list[dict[str, str]], llm_cfg: dict[str, Any]
         }]
     else:
         candidates = []
-
     if failed_providers:
         candidates = [p for p in candidates if p.get("name") not in failed_providers]
-
     if not candidates:
         raise RuntimeError("没有可用的 LLM Provider（均未配置 Key 或本批已触发限流/鉴权熔断）")
+    return candidates
 
+
+def _should_retry_http_error(exc: urllib.error.HTTPError, prov_name: str,
+                             failed_providers: set[str] | None) -> bool:
+    detail = _extract_http_error_detail(exc)
+    if detail:
+        exc.msg = f"{exc.msg} ({detail[:200]})"
+    if exc.code in (401, 403, 404, 429) and failed_providers is not None:
+        failed_providers.add(str(prov_name))
+    return exc.code in (400, 401, 403, 404, 429) or exc.code >= 500
+
+
+def call_chat_completion(messages: list[dict[str, str]], llm_cfg: dict[str, Any], *,
+                         temperature: float = 0.1, timeout: float = 45.0,
+                         failed_providers: set[str] | None = None,
+                         opener: Any = None) -> tuple[str, dict[str, Any]]:
+    """依次尝试已配置 Provider（如 Gemini Free -> DeepSeek），限流/鉴权/404/5xx 自动切换兜底。"""
+    candidates = _resolve_candidates(llm_cfg, failed_providers)
     open_fn = opener.open if opener is not None else urllib.request.urlopen
     last_exc: Exception | None = None
 
@@ -235,9 +274,7 @@ def call_chat_completion(messages: list[dict[str, str]], llm_cfg: dict[str, Any]
             return content, {"name": prov["name"], "model": model, "base_url": base_url}
         except urllib.error.HTTPError as exc:
             last_exc = exc
-            if exc.code in (401, 403, 429) and failed_providers is not None:
-                failed_providers.add(str(prov["name"]))
-            if exc.code in (401, 403, 429) or exc.code >= 500:
+            if _should_retry_http_error(exc, str(prov["name"]), failed_providers):
                 continue
             raise
         except (urllib.error.URLError, TimeoutError, socket.timeout, OSError, ValueError) as exc:
@@ -247,6 +284,97 @@ def call_chat_completion(messages: list[dict[str, str]], llm_cfg: dict[str, Any]
     if last_exc is not None:
         raise last_exc
     raise RuntimeError("LLM 调用失败")
+
+
+def stream_chat_completion(messages: list[dict[str, str]], llm_cfg: dict[str, Any], *,
+                           temperature: float = 0.1, timeout: float = 60.0,
+                           failed_providers: set[str] | None = None,
+                           opener: Any = None,
+                           on_delta: Callable[[str], None] | None = None) -> tuple[str, dict[str, Any]]:
+    """OpenAI 兼容 SSE 流式调用（严格使用 readline() 避免 Python urllib 缓冲阻塞）。"""
+    candidates = _resolve_candidates(llm_cfg, failed_providers)
+    open_fn = opener.open if opener is not None else urllib.request.urlopen
+    last_exc: Exception | None = None
+
+    for prov in candidates:
+        base_url = str(prov.get("base_url") or "").rstrip("/")
+        model = str(prov.get("model") or "")
+        api_key = str(prov.get("api_key") or "")
+        if not base_url or not model or not api_key:
+            continue
+        body = json.dumps({
+            "model": model,
+            "temperature": temperature,
+            "stream": True,
+            "messages": messages,
+        }, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            f"{base_url}/chat/completions",
+            data=body,
+            method="POST",
+            headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
+        )
+        chunks: list[str] = []
+        raw_fallback: list[str] = []
+        saw_sse = False
+        try:
+            with open_fn(req, timeout=timeout) as resp:
+                while True:
+                    raw_line = resp.readline() if hasattr(resp, "readline") else b""
+                    if not raw_line:
+                        if not raw_fallback and not chunks and not saw_sse and not hasattr(resp, "readline"):
+                            raw_fallback.append(resp.read().decode("utf-8", errors="replace"))
+                        break
+                    line = raw_line.decode("utf-8", errors="replace").strip()
+                    if not line:
+                        continue
+                    if line.startswith("data:"):
+                        saw_sse = True
+                        payload = line[5:].strip()
+                        if payload == "[DONE]":
+                            break
+                        try:
+                            obj = json.loads(payload)
+                        except ValueError:
+                            continue
+                        choice = (obj.get("choices") or [{}])[0]
+                        delta = ((choice.get("delta") or {}).get("content")) or ((choice.get("message") or {}).get("content")) or ""
+                        if delta:
+                            chunks.append(delta)
+                            if on_delta:
+                                on_delta(delta)
+                    elif not saw_sse:
+                        raw_fallback.append(line)
+
+            if not chunks and raw_fallback:
+                try:
+                    full_obj = json.loads("".join(raw_fallback))
+                    content = (((full_obj.get("choices") or [{}])[0].get("message") or {}).get("content")) or ""
+                    if content:
+                        chunks.append(content)
+                        if on_delta:
+                            on_delta(content)
+                except ValueError:
+                    pass
+
+            full_text = "".join(chunks)
+            if not full_text.strip():
+                raise ValueError(f"{prov['name']} 流式返回为空")
+            return full_text, {"name": prov["name"], "model": model, "base_url": base_url}
+        except urllib.error.HTTPError as exc:
+            last_exc = exc
+            if not chunks and _should_retry_http_error(exc, str(prov["name"]), failed_providers):
+                continue
+            raise
+        except (urllib.error.URLError, TimeoutError, socket.timeout, OSError, ValueError) as exc:
+            last_exc = exc
+            if not chunks:
+                continue
+            raise
+
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("LLM 流式调用失败")
 
 
 def _infer_polarity(text: str) -> str:
@@ -490,3 +618,68 @@ def run_enrichment(*, mode: str = "auto", limit: int | None = None, min_score: f
         "failed_providers": sorted(failed_providers),
         "last_error": last_err,
     }
+
+
+def triage_short_batch_llm(items: list[dict[str, Any]], llm_cfg: dict[str, Any], *,
+                           failed_providers: set[str] | None = None,
+                           opener: Any = None) -> tuple[dict[int, dict[str, Any]], dict[str, Any]]:
+    """把多条短英文快讯打包为 1 次 LLM 请求，批量产出中文直译、客观摘要与极性。"""
+    if not items:
+        return {}, {}
+    packed = []
+    for it in items:
+        syms = ", ".join(
+            (s.get("display") or s.get("name") or s.get("code"))
+            for s in (it.get("symbols") or [])
+        ) or "无"
+        packed.append({
+            "id": int(it["id"]),
+            "source": str(it.get("author_name") or it.get("platform") or ""),
+            "symbols": syms,
+            "title": str(it.get("title") or "")[:160],
+            "text": str(it.get("clean_text") or "")[:450],
+        })
+
+    prompt = (
+        "你是冷静客观的买方投研情报批量分流器。请把下面多条英文市场短讯逐条翻译并提炼为严格 JSON（不要 Markdown 之外文字）。\n"
+        "规范：\n"
+        "1. 每条输出必须严格保留对应的数字 id，不要遗漏或合并条目；\n"
+        "2. translated_text 忠实完整直译原文，保留所有数字、百分比、日期与标的（若已匹配股票/ETF请保持“名称（纯代码）”格式）；\n"
+        "3. summary 控制在 60 字以内客观提炼；无独立标题时 title_zh 可留空。\n"
+        f"待处理快讯数组：{json.dumps(packed, ensure_ascii=False)}\n\n"
+        '请输出如下键的 JSON：{"items":[{"id":123,"title_zh":"","translated_text":"完整简体中文直译",'
+        '"summary":"<=60字客观中文要点","polarity":"bullish|bearish|neutral|mixed","event_key":"YYYY-MM-DD:topic"}]}'
+    )
+    content, used = call_chat_completion(
+        [
+            {"role": "system", "content": "Output valid JSON only. Keep every input item id exact."},
+            {"role": "user", "content": prompt},
+        ],
+        llm_cfg,
+        temperature=0.1,
+        timeout=45.0,
+        failed_providers=failed_providers,
+        opener=opener,
+    )
+    parsed = _extract_json_block(content)
+    raw_items = parsed.get("items")
+    by_id: dict[int, dict[str, Any]] = {}
+    if isinstance(raw_items, list):
+        for entry in raw_items:
+            if not isinstance(entry, dict):
+                continue
+            try:
+                iid = int(entry.get("id"))
+            except (TypeError, ValueError):
+                continue
+            pol = str(entry.get("polarity") or "neutral").lower()
+            if pol not in ("bullish", "bearish", "neutral", "mixed"):
+                pol = "neutral"
+            by_id[iid] = {
+                "title_zh": str(entry.get("title_zh") or "").strip()[:160] or None,
+                "translated_text": str(entry.get("translated_text") or "").strip()[:1200],
+                "summary": str(entry.get("summary") or "").strip()[:200],
+                "polarity": pol,
+                "event_key": str(entry.get("event_key") or "").strip()[:80],
+            }
+    return by_id, used

@@ -36,10 +36,12 @@ _MIME_BY_EXT = {
 class FetchManager:
     """后台拉取任务的互斥管理（同一时刻只允许一个任务，防止并发撞风控）。"""
 
-    def __init__(self, db_path: Any, sources_path: Any, portfolio_cfg: Any):
+    def __init__(self, db_path: Any, sources_path: Any, portfolio_cfg: Any, secrets_dir: Any = None):
         self.lock = threading.Lock()
         self.db_path, self.sources_path, self.portfolio_cfg = db_path, sources_path, portfolio_cfg
+        self.secrets_dir = secrets_dir
         self.login_manager: LoginManager | None = None
+        self.triage_manager: TriageManager | None = None
         self.state: dict[str, Any] = {"running": False, "trigger": None, "target": None, "started_at": None,
                                       "current_source": None, "done": 0, "total": 0, "last_summary": None,
                                       "error": None, "auto_login_platform": None}
@@ -101,6 +103,15 @@ class FetchManager:
                 if self.login_manager.start(tripped_plat, trigger="auto_on_trip",
                                             auto_refetch=True, check_fetch=False):
                     auto_plat = tripped_plat
+
+        if err is None and (summary or {}).get("totals", {}).get("new", 0) > 0 and self.triage_manager:
+            try:
+                cfg = config.load_sources(self.sources_path)
+                llm_cfg = intel_llm.load_llm_config(cfg, secrets_dir=self.secrets_dir)
+                if llm_cfg.get("auto_triage_on_fetch", True) and llm_cfg.get("has_api_key"):
+                    self.triage_manager.start(trigger="auto_after_fetch")
+            except Exception:
+                pass
 
         with self.lock:
             self.state.update(running=False, current_source=None, last_summary=summary,
@@ -207,6 +218,82 @@ class EnrichManager:
             self.state.update(running=False, last_result=res, error=err)
 
 
+class TriageManager:
+    """后台三级预加工队列（短快讯合批 + 长文要点 + 持仓精读预译），手动精读时自动让路。"""
+
+    def __init__(self, db_path: Any, sources_path: Any, secrets_dir: Any):
+        self.lock = threading.Lock()
+        self.db_path, self.sources_path, self.secrets_dir = db_path, sources_path, secrets_dir
+        self._manual_count = 0
+        self._stop_event = threading.Event()
+        self.state: dict[str, Any] = {
+            "running": False, "trigger": None, "stage": None, "done": 0, "total": 0,
+            "last_ids": [], "last_result": None, "error": None,
+        }
+
+    def manual_enter(self) -> None:
+        with self.lock:
+            self._manual_count += 1
+
+    def manual_exit(self) -> None:
+        with self.lock:
+            self._manual_count = max(0, self._manual_count - 1)
+
+    def is_manual_busy(self) -> bool:
+        with self.lock:
+            return self._manual_count > 0
+
+    def snapshot(self) -> dict[str, Any]:
+        with self.lock:
+            return {**self.state, "paused": self._manual_count > 0}
+
+    def stop(self) -> bool:
+        self._stop_event.set()
+        return True
+
+    def start(self, *, trigger: str = "web_manual", since_hours: float | None = None,
+              limit: int = 80, min_score: float = 0.0,
+              pretranslate_holdings: bool | None = None) -> bool:
+        with self.lock:
+            if self.state["running"]:
+                return False
+            self._stop_event.clear()
+            self.state.update(
+                running=True, trigger=trigger, stage="queued", done=0, total=0,
+                last_ids=[], error=None,
+            )
+        threading.Thread(
+            target=self._run,
+            args=(since_hours, limit, min_score, pretranslate_holdings),
+            daemon=True,
+        ).start()
+        return True
+
+    def _progress(self, ev: dict[str, Any]) -> None:
+        with self.lock:
+            self.state["stage"] = ev.get("stage", self.state["stage"])
+            self.state["done"] = ev.get("done", self.state["done"])
+            self.state["total"] = ev.get("total", self.state["total"])
+            if ev.get("last_ids"):
+                self.state["last_ids"] = list(ev["last_ids"])
+
+    def _run(self, since_hours: float | None, limit: int, min_score: float,
+             pretranslate_holdings: bool | None) -> None:
+        res, err = None, None
+        try:
+            res = intel_translator.run_triage(
+                since_hours=since_hours, limit=limit, min_score=min_score,
+                pretranslate_holdings=pretranslate_holdings,
+                db_path=self.db_path, sources_path=self.sources_path,
+                secrets_dir=self.secrets_dir, progress=self._progress,
+                should_pause=self.is_manual_busy, should_stop=self._stop_event.is_set,
+            )
+        except Exception as exc:
+            err = f"{type(exc).__name__}: {exc}"
+        with self.lock:
+            self.state.update(running=False, stage=None, last_result=res, error=err)
+
+
 class ApiError(Exception):
     def __init__(self, status: int, msg: str):
         super().__init__(msg)
@@ -255,11 +342,13 @@ def make_server(port: int = 8765, db_path: Any = None, sources_path: Any = None,
                 portfolio_cfg: Any = "auto", output_dir: Any = None,
                 secrets_dir: Any = None, inbox_images_dir: Any = None) -> ThreadingHTTPServer:
     store.init_db(db_path)
-    fm = FetchManager(db_path, sources_path, portfolio_cfg)
+    fm = FetchManager(db_path, sources_path, portfolio_cfg, secrets_dir=secrets_dir)
     lm = LoginManager(db_path, sources_path)
-    fm.login_manager = lm
-    lm.fetch_manager = fm
     em = EnrichManager(db_path, sources_path, secrets_dir)
+    tm = TriageManager(db_path, sources_path, secrets_dir)
+    fm.login_manager = lm
+    fm.triage_manager = tm
+    lm.fetch_manager = fm
     html_path = config.WEB_DIR / "intel_dashboard.html"
     img_dir = Path(inbox_images_dir) if inbox_images_dir else config.INBOX_IMAGES_DIR
 
@@ -307,6 +396,9 @@ def make_server(port: int = 8765, db_path: Any = None, sources_path: Any = None,
                     return self._send(200, html_path.read_bytes(), "text/html; charset=utf-8")
                 if method == "GET" and u.path.startswith("/media/"):
                     return self._serve_media(u.path[len("/media/"):])
+                m_sse = re.fullmatch(r"/api/items/(\d+)/translate-stream", u.path) if method == "GET" else None
+                if m_sse:
+                    return self._serve_translate_stream(int(m_sse.group(1)), qs)
                 if not u.path.startswith("/api/"):
                     raise ApiError(404, "not found")
                 limit_bytes = MAX_OCR_BODY if u.path == "/api/inbox/ocr" else MAX_BODY
@@ -328,6 +420,40 @@ def make_server(port: int = 8765, db_path: Any = None, sources_path: Any = None,
                 raise ApiError(404, "文件不存在")
             ctype = _MIME_BY_EXT.get(target.suffix.lower(), "application/octet-stream")
             self._send(200, target.read_bytes(), ctype)
+
+        def _serve_translate_stream(self, item_id: int, qs: dict[str, str]) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Connection", "close")
+            self.end_headers()
+
+            def emit(ev_name: str, payload: dict[str, Any]) -> None:
+                frame = f"event: {ev_name}\ndata: {json.dumps(payload, ensure_ascii=False, default=str)}\n\n".encode("utf-8")
+                self.wfile.write(frame)
+                self.wfile.flush()
+
+            tm.manual_enter()
+            try:
+                force = _truthy(qs.get("force"), False)
+                also_enrich = _truthy(qs.get("also_enrich"), True)
+                for ev_name, payload in intel_translator.stream_translate_item_by_id(
+                    item_id, force=force, also_enrich=also_enrich,
+                    db_path=db_path, sources_path=sources_path, secrets_dir=secrets_dir,
+                ):
+                    if isinstance(payload, dict) and payload.get("item"):
+                        self._attach_price_ctx([payload["item"]])
+                    emit(ev_name, payload)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except Exception as exc:
+                try:
+                    emit("error", {"error": f"{type(exc).__name__}: {exc}"})
+                except OSError:
+                    pass
+            finally:
+                tm.manual_exit()
 
         def do_GET(self) -> None:
             self._dispatch("GET")
@@ -500,6 +626,20 @@ def make_server(port: int = 8765, db_path: Any = None, sources_path: Any = None,
                 return {"ok": True, "started": True}
             if path == "/api/enrich/status" and method == "GET":
                 return {"state": em.snapshot()}
+            if path == "/api/triage" and method == "POST":
+                since_h = float(body["since_hours"]) if body.get("since_hours") is not None else None
+                limit = int(body.get("limit") or 80)
+                min_score = float(body.get("min_score") if body.get("min_score") is not None else 0.0)
+                pre_hold = bool(body["pretranslate_holdings"]) if "pretranslate_holdings" in body else None
+                if not tm.start(trigger="web_manual", since_hours=since_h, limit=limit,
+                                min_score=min_score, pretranslate_holdings=pre_hold):
+                    raise ApiError(409, "已有后台预译任务在运行")
+                return {"ok": True, "started": True}
+            if path == "/api/triage/stop" and method == "POST":
+                tm.stop()
+                return {"ok": True, "stopping": True}
+            if path == "/api/triage/status" and method == "GET":
+                return {"state": tm.snapshot()}
             if path == "/api/leaderboard" and method == "GET":
                 cfg = config.load_sources(sources_path)
                 with store.get_connection(db_path) as conn:

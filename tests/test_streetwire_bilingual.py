@@ -32,8 +32,14 @@ from providers.intel_base import IntelRecord  # noqa: E402
 
 
 class _FakeResp:
-    def __init__(self, payload: dict):
-        self._raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    def __init__(self, payload: dict | bytes | str):
+        if isinstance(payload, bytes):
+            self._raw = payload
+        elif isinstance(payload, str):
+            self._raw = payload.encode("utf-8")
+        else:
+            self._raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self._bio = io.BytesIO(self._raw)
 
     def __enter__(self):
         return self
@@ -41,8 +47,11 @@ class _FakeResp:
     def __exit__(self, *_a):
         return False
 
-    def read(self, _n=None):
-        return self._raw
+    def read(self, n=-1):
+        return self._bio.read(n)
+
+    def readline(self):
+        return self._bio.readline()
 
 
 class _FakeOpener:
@@ -360,6 +369,215 @@ class TestStreetWireBilingual(unittest.TestCase):
                 # 先清空已写翻译以测试未配置 Key 分支
                 put_force = req("POST", "/api/items/1/translate", {"force": True})
             self.assertEqual(put_force["status"], "NO_API_KEY")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_http_404_failover_and_error_detail_extraction(self) -> None:
+        sec_dir = self.tmp_path / "sec404"
+        sec_dir.mkdir(parents=True, exist_ok=True)
+        (sec_dir / "llm.json").write_text(json.dumps({
+            "gemini_api_key": "gem-k",
+            "deepseek_api_key": "ds-k",
+        }), encoding="utf-8")
+        llm_cfg = intel_llm.load_llm_config(config.load_sources(), secrets_dir=sec_dir)
+
+        google_404 = json.dumps([{"error": {"code": 404, "message": "Model deprecated for new users"}}]).encode("utf-8")
+
+        def fake_404_then_ok(url: str, _body: dict, _headers: dict):
+            if "generativelanguage.googleapis.com" in url:
+                raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(google_404))
+            return {"choices": [{"message": {"content": "DeepSeek fallback ok"}}]}
+
+        failed: set[str] = set()
+        txt, used = intel_llm.call_chat_completion(
+            [{"role": "user", "content": "hi"}],
+            llm_cfg,
+            failed_providers=failed,
+            opener=_FakeOpener(fake_404_then_ok),
+        )
+        self.assertEqual(txt, "DeepSeek fallback ok")
+        self.assertEqual(used["name"], "deepseek")
+        self.assertIn("gemini_free", failed)
+
+        def fake_all_404(url: str, _body: dict, _headers: dict):
+            raise urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(google_404))
+
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            intel_llm.call_chat_completion(
+                [{"role": "user", "content": "hi"}],
+                llm_cfg,
+                opener=_FakeOpener(fake_all_404),
+            )
+        self.assertIn("Model deprecated for new users", str(ctx.exception))
+
+    def test_delimited_streaming_and_sse_readline_failover(self) -> None:
+        # 1. 紧凑标记协议（含流式半截文本与 JSON 回退）
+        partial = "```text\n<<<TITLE>>>\n测试标题\n<<<0>>>\n第一段完整译文。\n<<<1>>>\n第二段正"
+        t_zh, p_map = intel_translator._parse_delimited_translation(partial, [0, 1], expect_title=True)
+        self.assertEqual(t_zh, "测试标题")
+        self.assertEqual(p_map[0], "第一段完整译文。")
+        self.assertEqual(p_map[1], "第二段正")
+
+        # 2. SSE chunk 解析 + Gemini 429 自动切换 DeepSeek
+        sec_dir = self.tmp_path / "secsse"
+        sec_dir.mkdir(parents=True, exist_ok=True)
+        (sec_dir / "llm.json").write_text(json.dumps({
+            "gemini_api_key": "gem-k",
+            "deepseek_api_key": "ds-k",
+        }), encoding="utf-8")
+        llm_cfg = intel_llm.load_llm_config(config.load_sources(), secrets_dir=sec_dir)
+
+        sse_body = "\n".join([
+            "data: " + json.dumps({"choices": [{"delta": {"content": "<<<TITLE>>>\n流式中文标题\n"}}]}, ensure_ascii=False),
+            "data: " + json.dumps({"choices": [{"delta": {"content": "<<<0>>>\n第一段流式输出。\n"}}]}, ensure_ascii=False),
+            "data: " + json.dumps({"choices": [{"delta": {"content": "<<<1>>>\n第二段流式输出。"}}]}, ensure_ascii=False),
+            "data: [DONE]",
+            "",
+        ]).encode("utf-8")
+
+        deltas: list[str] = []
+
+        def fake_sse(url: str, body: dict, _headers: dict):
+            self.assertTrue(body.get("stream"))
+            if "generativelanguage.googleapis.com" in url:
+                raise urllib.error.HTTPError(url, 429, "Quota exceeded", {}, io.BytesIO(b"rate limit"))
+            return sse_body
+
+        failed: set[str] = set()
+        full, used = intel_llm.stream_chat_completion(
+            [{"role": "user", "content": "hi"}],
+            llm_cfg,
+            failed_providers=failed,
+            opener=_FakeOpener(fake_sse),
+            on_delta=deltas.append,
+        )
+        self.assertEqual(used["name"], "deepseek")
+        self.assertIn("gemini_free", failed)
+        self.assertEqual(len(deltas), 3)
+        self.assertIn("流式中文标题", full)
+
+        # 3. translate_item_llm 配合 stream_chat_completion 产生多次 partial 回调
+        partials: list[dict] = []
+        item = {"title": "Test Title", "clean_text": "Para zero.\n\nPara one."}
+        res = intel_translator.translate_item_llm(
+            item, llm_cfg,
+            opener=_FakeOpener(lambda _u, _b, _h: sse_body),
+            on_partial=partials.append,
+        )
+        self.assertEqual(res["title_zh"], "流式中文标题")
+        self.assertEqual(len(res["pairs"]), 2)
+        self.assertEqual(res["pairs"][1]["zh"], "第二段流式输出。")
+        self.assertGreaterEqual(len(partials), 1)
+
+    def test_three_tier_triage_and_web_sse_endpoint(self) -> None:
+        db = self.tmp_path / "triage.db"
+        sec_dir = self.tmp_path / "sec_tri"
+        sec_dir.mkdir(parents=True, exist_ok=True)
+        (sec_dir / "llm.json").write_text(json.dumps({"gemini_api_key": "gem-k"}), encoding="utf-8")
+        store.init_db(db)
+        scfg = config.load_sources()
+        pcfg = {
+            "l1_holdings": [{"code": "sh600000", "name": "浦发银行"}],
+            "l2_contracts": [{"code": "sz300308", "name": "中际旭创"}],
+            "watchlist": [],
+        }
+        idx = config.build_entity_index(scfg, portfolio_cfg=pcfg)
+        now_iso = store.now_cn_iso()
+
+        long_holding_txt = (
+            "Optical module supply chain check for 中际旭创 remains tight.\n\n"
+            + ("TSMC CoWoS packaging capacity orders ramp strongly across 2027.\n\n" * 5)
+        ).strip()
+        long_other_txt = ("European power grid capex rises in 2027 across transmission projects.\n\n" * 6).strip()
+
+        with store.get_connection(db) as conn:
+            store.sync_sources(conn, scfg)
+            pipeline.ingest_records(conn, [
+                IntelRecord(
+                    platform="telegram", source_id="tg_financialjuice", external_id="s1",
+                    author_name="FinancialJuice", published_at=now_iso, title="",
+                    raw_text="Fed Waller sees steady disinflation.", url="https://t.me/s/1", boost=20,
+                ),
+                IntelRecord(
+                    platform="telegram", source_id="tg_financialjuice", external_id="s2",
+                    author_name="FinancialJuice", published_at=now_iso, title="",
+                    raw_text="US 10Y yield falls 4bps after CPI print.", url="https://t.me/s/2", boost=20,
+                ),
+                IntelRecord(
+                    platform="rss", source_id="rss_semianalysis", external_id="lh1",
+                    author_name="SemiAnalysis", published_at=now_iso, title="Holdings CoWoS Deep Dive",
+                    raw_text=long_holding_txt, url="https://newsletter.semianalysis.com/p/lh1", boost=60,
+                ),
+                IntelRecord(
+                    platform="rss", source_id="rss_semianalysis", external_id="lo1",
+                    author_name="SemiAnalysis", published_at=now_iso, title="Power Grid Note",
+                    raw_text=long_other_txt, url="https://newsletter.semianalysis.com/p/lo1", boost=20,
+                ),
+            ], {"tier": "T1"}, 80.0, idx, scfg["meta"])
+
+        llm_calls = {"short_batch": 0, "enrich": 0, "full_trans": 0}
+
+        def fake_triage(_url: str, body: dict, _headers: dict):
+            user_msg = body["messages"][1]["content"]
+            if "待处理快讯数组" in user_msg:
+                llm_calls["short_batch"] += 1
+                return {"choices": [{"message": {"content": json.dumps({"items": [
+                    {"id": 1, "title_zh": "", "translated_text": "美联储沃勒称通胀稳步回落。", "summary": "沃勒重申通胀回落", "polarity": "bullish", "event_key": "2026-12-13:fed"},
+                    {"id": 2, "title_zh": "", "translated_text": "CPI公布后美债10Y收益率跌4bp。", "summary": "美债10Y收益率下行4bp", "polarity": "bullish", "event_key": "2026-12-13:ust"},
+                ]}, ensure_ascii=False)}}]}
+            if "待翻译内容" in user_msg:
+                llm_calls["full_trans"] += 1
+                blocks = "\n".join(f"<<<{i}>>>\n第{i}段中文。" for i in range(6))
+                return {"choices": [{"message": {"content": f"<<<TITLE>>>\n持仓 CoWoS 深度解析\n{blocks}"}}]}
+            llm_calls["enrich"] += 1
+            return {"choices": [{"message": {"content": json.dumps({
+                "title_zh": "长文中文标题",
+                "summary": "长文买方要点摘要。",
+                "summary_bullets": ["要点1", "要点2"],
+                "event_key": "2026-12-13:long",
+                "polarity": "bullish",
+                "verification_criteria": "核对公告",
+                "falsification_criteria": "若证伪",
+                "confidence": "medium",
+            }, ensure_ascii=False)}}]}
+
+        tri = intel_translator.run_triage(
+            since_hours=48, limit=50, db_path=db, secrets_dir=sec_dir, opener=_FakeOpener(fake_triage),
+        )
+        self.assertEqual(tri["status"], "OK")
+        self.assertEqual(tri["short_done"], 2)
+        self.assertEqual(tri["long_summary_done"], 2)
+        self.assertEqual(tri["holdings_full_done"], 1)
+        # 2条短快讯合批仅花1次调用，只有命中L2持仓的长文预译全文
+        self.assertEqual(llm_calls["short_batch"], 1)
+        self.assertEqual(llm_calls["enrich"], 2)
+        self.assertEqual(llm_calls["full_trans"], 1)
+
+        # 验证 Web SSE 端点（已缓存的第3条持仓长文 + /api/triage/status）
+        srv = intel_web.make_server(port=0, db_path=db, secrets_dir=sec_dir)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        port = srv.server_address[1]
+        try:
+            r_sse = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/items/3/translate-stream",
+                headers={"Host": f"127.0.0.1:{port}"},
+            )
+            with urllib.request.urlopen(r_sse, timeout=5) as resp:
+                self.assertIn("text/event-stream", resp.headers.get("Content-Type", ""))
+                sse_raw = resp.read().decode("utf-8")
+            self.assertIn("event: done", sse_raw)
+            self.assertIn("持仓 CoWoS 深度解析", sse_raw)
+
+            r_st = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/triage/status",
+                headers={"Host": f"127.0.0.1:{port}"},
+            )
+            with urllib.request.urlopen(r_st, timeout=5) as resp:
+                st_json = json.loads(resp.read().decode("utf-8"))
+            self.assertIn("state", st_json)
+            self.assertFalse(st_json["state"]["running"])
         finally:
             srv.shutdown()
             srv.server_close()

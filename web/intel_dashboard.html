@@ -104,6 +104,7 @@ th{color:var(--mut);font-weight:600}
   <h1>🛰️ StreetWire 路边社</h1>
   <div class="lights" id="lights"></div>
   <span class="mut" id="fetchProg"></span>
+  <span class="mut" id="triageProg"></span>
   <span class="mut" id="loginProg"></span>
   <select id="fetchPlat">
     <option value="all">全部平台</option>
@@ -120,6 +121,7 @@ th{color:var(--mut);font-weight:600}
   <label class="mut" style="display:flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer"><input type="checkbox" id="fAutoLogin" checked> 失效自动弹登录</label>
   <button class="primary" id="btnFetch">立即拉取</button>
   <button id="btnToggleInbox">📥 投喂小作文</button>
+  <button id="btnTriage" title="批量合批翻译英文短讯、提炼长文要点并预译持仓长文">⚡ 批量预译</button>
   <button id="btnEnrich">🤖 结构化加工</button>
   <button id="btnExport">导出简报 MD</button>
 </header>
@@ -253,7 +255,7 @@ const HANDLE_HINTS={
   rss:'完整 http(s):// RSS 或 Atom URL',manual:'自定义收件箱标识'
 };
 let CFG={tier_definitions:{},llm:{},ocr:{}}, offset=0, PAGE=40, polling=null, loginPoll=null, enrichPoll=null, activeEventKey='', inboxMedia=[];
-let selectedId=null, drawerId=null, drawerMode=localStorage.getItem('sw_reader_mode')||'interlinear', drawerBusy=false;
+let selectedId=null, drawerId=null, lastRenderedId=null, drawerMode=localStorage.getItem('sw_reader_mode')||'interlinear', drawerBusy=false, drawerEs=null, triagePoll=null, triageRunning=false;
 
 async function api(method,path,body){
   const opt={method,headers:{}};
@@ -458,8 +460,12 @@ function setDrawerMode(m){
   if(drawerId!=null) renderDrawer();
 }
 $('#drModes').addEventListener('click',e=>{const b=e.target.closest('button[data-mode]');if(b)setDrawerMode(b.dataset.mode);});
+function stopDrawerStream(){
+  if(drawerEs){try{drawerEs.close();}catch(_e){} drawerEs=null;}
+}
 function closeReader(){
-  drawerId=null;
+  stopDrawerStream();
+  drawerId=null; lastRenderedId=null; drawerBusy=false;
   $('#readerBackdrop').classList.remove('open');
   $('#readerDrawer').classList.remove('open');
 }
@@ -467,6 +473,7 @@ $('#drClose').onclick=closeReader;
 $('#readerBackdrop').onclick=closeReader;
 
 async function openReader(id){
+  if(drawerId!==id) stopDrawerStream();
   drawerId=id;
   selectCard(id);
   $('#readerBackdrop').classList.add('open');
@@ -475,6 +482,7 @@ async function openReader(id){
   renderDrawer();
   try{
     const res=await api('GET','/api/items/'+id);
+    if(drawerId!==id) return;
     if(res.item){
       refreshItemUi(res.item);
       const it=res.item, isZh=isItemZh(it);
@@ -540,14 +548,74 @@ function renderDrawer(statusMsg=''){
       return `<div class="para-pair">${zhTxt?`<div class="para-zh">${esc(zhTxt)}</div>`:''}<div class="para-en">${esc(p.en)}</div></div>`;
     }).join('');
   }
-  $('#drBody').innerHTML=html;
+  const bodyEl=$('#drBody');
+  const keepScroll=(lastRenderedId===drawerId);
+  const prevTop=keepScroll?bodyEl.scrollTop:0;
+  bodyEl.innerHTML=html;
+  lastRenderedId=drawerId;
+  if(keepScroll) bodyEl.scrollTop=prevTop;
 }
 
 $('#drBody').addEventListener('click',e=>{const p=e.target.closest('.para-pair');if(p)p.classList.toggle('hl');});
 
+function translateViaLlmStream(id,force=false){
+  stopDrawerStream();
+  drawerBusy=true;
+  renderDrawer('⚡ 正在建立流式双语通道（首段约 1–3 秒返回）...');
+  const url=`/api/items/${id}/translate-stream?force=${force?1:0}&also_enrich=1`;
+  const es=new EventSource(url);
+  drawerEs=es;
+  let finished=false;
+  const finishStream=()=>{finished=true; if(drawerEs===es){es.close();drawerEs=null;} drawerBusy=false;};
+
+  es.addEventListener('status',e=>{
+    if(drawerId!==id) return;
+    const d=JSON.parse(e.data||'{}');
+    renderDrawer(d.message||'⚡ 正在翻译...');
+  });
+  es.addEventListener('partial',e=>{
+    if(drawerId!==id) return;
+    const d=JSON.parse(e.data||'{}');
+    const it=ITEMS[id]; if(!it) return;
+    if(d.title_zh) it.title_zh=d.title_zh;
+    if(Array.isArray(d.pairs)&&d.pairs.length) it.translated_pairs=d.pairs;
+    renderDrawer(`⚡ 流式双语翻译中：已译 ${d.done_count||0}/${d.total_count||'?'} 段...`);
+  });
+  es.addEventListener('summary',e=>{
+    if(drawerId!==id) return;
+    const d=JSON.parse(e.data||'{}');
+    if(d.item) refreshItemUi(d.item);
+  });
+  es.addEventListener('no_api_key',e=>{
+    finishStream();
+    const d=JSON.parse(e.data||'{}');
+    toast(d.message||'未配置 LLM Key');
+    if(drawerId===id) renderDrawer('⚠️ '+(d.message||'未配置 LLM API Key，可点击「🌐 浏览器本地翻译」'));
+  });
+  es.addEventListener('done',e=>{
+    finishStream();
+    const d=JSON.parse(e.data||'{}');
+    if(d.item) refreshItemUi(d.item);
+    else if(drawerId===id) renderDrawer();
+    toast(d.cached?'已命中本地双语缓存':'翻译与摘要完成 ('+(d.engine||'LLM')+')');
+  });
+  es.addEventListener('error',e=>{
+    if(finished) return;
+    finishStream();
+    let msg='流式连接中断，可点击右上角重试';
+    if(e&&e.data){
+      try{msg=JSON.parse(e.data).error||msg;}catch(_e){}
+    }
+    toast('LLM 翻译失败：'+msg);
+    if(drawerId===id) renderDrawer('❌ '+msg);
+  });
+}
+
 async function translateViaLlm(id,force=false,openOnMissingKey=false){
+  if(drawerId===id && typeof EventSource!=='undefined'){
+    return translateViaLlmStream(id,force);
+  }
   drawerBusy=true; let finalMsg='';
-  if(drawerId===id) renderDrawer('🤖 正在调用 LLM（Gemini Free 优先 -> DeepSeek 兜底）进行逐段双语翻译与要点提炼...');
   try{
     const r=await api('POST',`/api/items/${id}/translate`,{force,also_enrich:true});
     if(r.status==='NO_API_KEY'){
@@ -726,9 +794,61 @@ function pollFetch(){
     $('#fetchProg').textContent=s.running?`拉取中 ${s.done}/${s.total||'?'} ${s.current_source||''}`:'';
     if(!s.running){clearInterval(polling);polling=null;await Promise.all([loadStats(),loadFeed()]);
       if(s.auto_login_platform){toast(`检测到 ${PLAT[s.auto_login_platform]||s.auto_login_platform} 登录失效，已自动弹出原生 Chrome 登录窗口`);pollLogin();}
-      else if(s.error)toast('拉取失败：'+s.error); else if(s.last_summary){const t=s.last_summary.totals;toast(`拉取完成：新增 ${t.new} / 折叠 ${t.dup_folded}`);}}
+      else if(s.error)toast('拉取失败：'+s.error); else if(s.last_summary){const t=s.last_summary.totals;toast(`拉取完成：新增 ${t.new} / 折叠 ${t.dup_folded}`);}
+      const tj=await api('GET','/api/triage/status').catch(()=>null);
+      if(tj?.state?.running) pollTriage();
+    }
   },1500);
 }
+const TRIAGE_STAGE={queued:'准备队列',short:'短快讯合批译',long_summary:'长文中文要点',holdings_full:'持仓长文预译'};
+let lastTriageDone=-1;
+function pollTriage(){
+  if(triagePoll)return;
+  const tick=async()=>{
+    const j=await api('GET','/api/triage/status'); const s=j.state;
+    triageRunning=Boolean(s.running);
+    $('#btnTriage').textContent=s.running?'⏹ 停止预译':'⚡ 批量预译';
+    if(s.running){
+      const st=TRIAGE_STAGE[s.stage]||s.stage||'预译中';
+      $('#triageProg').textContent=`⚡ ${st} ${s.done}/${s.total||'?'}${s.paused?' (已让路)':''}`;
+      if(s.done!==lastTriageDone&&Array.isArray(s.last_ids)){
+        lastTriageDone=s.done;
+        for(const iid of s.last_ids){
+          if(ITEMS[iid]&&drawerId!==iid){
+            api('GET','/api/items/'+iid).then(r=>{if(r.item&&drawerId!==iid)refreshItemUi(r.item);}).catch(()=>{});
+          }
+        }
+      }
+    }else{
+      clearInterval(triagePoll); triagePoll=null; triageRunning=false;
+      $('#btnTriage').textContent='⚡ 批量预译';
+      $('#triageProg').textContent='';
+      lastTriageDone=-1;
+      if(s.error) toast('预译失败：'+s.error);
+      else if(s.last_result){
+        const r=s.last_result;
+        if(r.status==='NO_API_KEY') toast(r.message||'未配置 LLM Key');
+        else if(r.processed>0) toast(`预译完成：短讯 ${r.short_done} 条 · 长文要点 ${r.long_summary_done} 篇 · 持仓精读 ${r.holdings_full_done} 篇`);
+        if(drawerId==null) loadFeed();
+      }
+    }
+  };
+  tick();
+  triagePoll=setInterval(tick,1500);
+}
+$('#btnTriage').onclick=async()=>{
+  try{
+    if(triageRunning){
+      await api('POST','/api/triage/stop',{});
+      toast('正在停止后台预译...');
+      return;
+    }
+    const hrs=Math.max(1,Number($('#fSince').value)||24);
+    await api('POST','/api/triage',{since_hours:hrs,limit:80});
+    toast(`已启动近 ${hrs}h 三级批量预译`);
+    pollTriage();
+  }catch(e){toast(e.message);}
+};
 function pollEnrich(){
   if(enrichPoll)return;
   enrichPoll=setInterval(async()=>{
@@ -844,10 +964,11 @@ $('#todoTable').addEventListener('click',async e=>{
   const actProvs=(CFG.llm?.active_providers||[]).map(p=>`${p.name}(${p.model})`).join(' → ');
   $('#llmInfo').textContent=CFG.llm?.has_api_key?`LLM 就绪：${actProvs||CFG.llm.model}`:'LLM 未配置 Key（可先走 Chrome 本地翻译 / 规则摘要）';
   await Promise.all([loadStats(),loadFeed()]);
-  const [st,es,ls]=await Promise.all([api('GET','/api/fetch/status'),api('GET','/api/enrich/status'),api('GET','/api/login/status')]);
+  const [st,es,ls,ts]=await Promise.all([api('GET','/api/fetch/status'),api('GET','/api/enrich/status'),api('GET','/api/login/status'),api('GET','/api/triage/status')]);
   if(st.state.running)pollFetch();
   if(es.state.running)pollEnrich();
   if(ls.state.running)pollLogin();
+  if(ts.state.running)pollTriage();
   setInterval(loadStats,60000);
 })();
 </script>

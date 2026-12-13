@@ -607,6 +607,47 @@ def query_pending_translation(conn: sqlite3.Connection, *, min_score: float = 0.
     return [_row_to_item(r) for r in rows]
 
 
+def query_pending_triage(conn: sqlite3.Connection, *, since_hours: float | None = 24.0,
+                         min_score: float = 0.0, short_threshold: int = 280,
+                         limit: int = 80) -> dict[str, list[dict[str, Any]]]:
+    lim = max(1, min(int(limit), 200))
+    thr = max(1, int(short_threshold))
+    base_args: list[Any] = [float(min_score)]
+    time_cond = ""
+    if since_hours is not None:
+        time_cond = "AND published_at>=?"
+        base_args.append(hours_ago_iso(float(since_hours)))
+    order = "ORDER BY importance_score DESC, published_at DESC LIMIT ?"
+
+    short_rows = conn.execute(
+        f"""SELECT * FROM intel_items
+            WHERE dup_of_id IS NULL AND lang='en' AND importance_score>=? {time_cond}
+              AND length(clean_text) < ? AND (translated_text IS NULL OR translated_text='')
+            {order}""",
+        [*base_args, thr, lim],
+    ).fetchall()
+    long_sum_rows = conn.execute(
+        f"""SELECT * FROM intel_items
+            WHERE dup_of_id IS NULL AND lang='en' AND importance_score>=? {time_cond}
+              AND length(clean_text) >= ? AND llm_status != 'done'
+            {order}""",
+        [*base_args, thr, lim],
+    ).fetchall()
+    holdings_rows = conn.execute(
+        f"""SELECT * FROM intel_items
+            WHERE dup_of_id IS NULL AND lang='en' AND importance_score>=? {time_cond}
+              AND length(clean_text) >= ? AND best_bucket IN ('L1','L2')
+              AND (translated_pairs_json IS NULL OR translated_pairs_json='')
+            {order}""",
+        [*base_args, thr, lim],
+    ).fetchall()
+    return {
+        "short_pending": [_row_to_item(r) for r in short_rows],
+        "long_summary_pending": [_row_to_item(r) for r in long_sum_rows],
+        "holdings_full_pending": [_row_to_item(r) for r in holdings_rows],
+    }
+
+
 # --------------------------------------------------------------------------- stats
 def source_stats(conn: sqlite3.Connection) -> dict[str, dict[str, int]]:
     out: dict[str, dict[str, int]] = {}

@@ -14,12 +14,16 @@
       "batch_size": 20,
       "auto_translate_min_score": 45,
       "short_text_threshold": 280,
+      "auto_triage_on_fetch": true,
+      "short_batch_size": 12,
+      "triage_lookback_hours": 24,
+      "pretranslate_holdings_long": true,
       "providers": [
         {
           "name": "gemini_free",
           "provider": "openai_compatible",
           "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
-          "model": "gemini-2.5-flash",
+          "model": "gemini-3.5-flash-lite",
           "api_key_env": "GEMINI_API_KEY"
         },
         {

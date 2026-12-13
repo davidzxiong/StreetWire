@@ -211,6 +211,27 @@ def cmd_enrich(args) -> int:
     return 0 if res["status"] in ("OK", "PARTIAL") else 1
 
 
+def cmd_triage(args) -> int:
+    import intel_translator
+
+    res = intel_translator.run_triage(
+        since_hours=args.hours,
+        limit=args.limit,
+        min_score=args.min_score,
+        pretranslate_holdings=not args.no_holdings_full,
+    )
+    print(
+        f"分级预加工完成: status={res['status']} short={res['short_done']} "
+        f"long_summary={res['long_summary_done']} holdings_full={res['holdings_full_done']} "
+        f"errors={res['errors']}"
+    )
+    if res.get("message"):
+        print(res["message"])
+    if res.get("last_error"):
+        print("最近错误:", res["last_error"])
+    return 0 if res["status"] in ("OK", "STOPPED") else 1
+
+
 def cmd_translate(args) -> int:
     import intel_translator
 
@@ -364,6 +385,12 @@ def build_parser() -> argparse.ArgumentParser:
     tr.add_argument("--force", action="store_true")
     tr.add_argument("--no-enrich", action="store_true", help="仅翻译，不同步生成 LLM 摘要")
     tr.set_defaults(fn=cmd_translate)
+    tg = sub.add_parser("triage", help="五期三级预加工（短快讯合批翻译+长文要点+持仓精读预译）")
+    tg.add_argument("--hours", type=float, default=24.0)
+    tg.add_argument("--limit", type=int, default=80)
+    tg.add_argument("--min-score", type=float, default=0.0)
+    tg.add_argument("--no-holdings-full", action="store_true", help="跳过 L1/L2 持仓长文全文预译")
+    tg.set_defaults(fn=cmd_triage)
     lb = sub.add_parser("leaderboard", help="三期信源胜率排行榜")
     lb.add_argument("--json", action="store_true")
     lb.set_defaults(fn=cmd_leaderboard)

@@ -15,6 +15,7 @@ if str(STREETWIRE_DIR) not in sys.path:
 import intel_config as config  # noqa: E402
 import intel_llm  # noqa: E402
 import intel_pipeline  # noqa: E402
+import intel_translator  # noqa: E402
 import streetwire  # noqa: E402
 
 
@@ -48,6 +49,7 @@ def run_once(*, headless: bool = True, log_path: Path | None = None) -> dict[str
     llm_cfg = intel_llm.load_llm_config(cfg)
     try:
         if llm_cfg["enabled"] and llm_cfg["has_api_key"]:
+            intel_translator.run_triage(since_hours=24.0, limit=80)
             enrich_res = intel_llm.run_enrichment(mode="llm")
         else:
             enrich_res = intel_llm.run_enrichment(mode="rule")
