@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>StreetWire 路边社</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#0e1116;--panel:#161b22;--panel2:#1c232c;--bd:#2a323d;--tx:#d5dbe3;--mut:#8b96a5;--acc:#58a6ff;--ok:#3fb950;--warn:#d29922;--bad:#f85149}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:13px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+header{display:flex;align-items:center;gap:10px;padding:8px 14px;background:var(--panel);border-bottom:1px solid var(--bd);position:sticky;top:0;z-index:10;flex-wrap:wrap}
+header h1{font-size:15px;margin:0 4px 0 0;letter-spacing:.5px}
+.lights{display:flex;gap:8px;flex:1;flex-wrap:wrap}
+.light{display:flex;align-items:center;gap:5px;padding:2px 8px;border:1px solid var(--bd);border-radius:12px;background:var(--panel2);font-size:12px}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--ok)}
+.dot.WARN{background:var(--warn)}.dot.TRIPPED_AUTH,.dot.TRIPPED_RATE_LIMIT{background:var(--bad)}
+button,select,input,textarea{background:var(--panel2);color:var(--tx);border:1px solid var(--bd);border-radius:5px;padding:4px 9px;font:inherit}
+button{cursor:pointer}button:hover{border-color:var(--acc)}button:disabled{opacity:.5;cursor:not-allowed}
+button.primary{background:#1f6feb;border-color:#1f6feb;color:#fff}
+#banner{display:none;background:#3d1418;border-bottom:1px solid var(--bad);color:#ffb3ad;padding:6px 14px}
+#banner code{background:#00000055;padding:1px 5px;border-radius:3px}
+nav{display:flex;gap:2px;padding:6px 14px 0;border-bottom:1px solid var(--bd);background:var(--panel)}
+nav button{border:none;border-bottom:2px solid transparent;border-radius:0;background:none;padding:6px 14px}
+nav button.on{border-bottom-color:var(--acc);color:var(--acc)}
+.tab{display:none}.tab.on{display:block}
+#feed-wrap{display:grid;grid-template-columns:250px 1fr;gap:0;min-height:calc(100vh - 110px)}
+aside{padding:12px;border-right:1px solid var(--bd);background:var(--panel);font-size:12px}
+aside h4{margin:12px 0 4px;color:var(--mut);font-weight:600}
+aside label{display:block;padding:1px 0;cursor:pointer}
+main{padding:10px 14px;max-width:1120px}
+.toolbar{display:flex;gap:8px;margin-bottom:8px;align-items:center;flex-wrap:wrap}
+.toolbar input{flex:1;min-width:200px}
+.card{background:var(--panel);border:1px solid var(--bd);border-left:3px solid var(--bd);border-radius:6px;padding:8px 10px;margin-bottom:8px}
+.card.read{opacity:.62}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.badge{padding:0 6px;border-radius:3px;font-size:11px;font-weight:700;color:#fff}
+.pol{padding:0 6px;border-radius:3px;font-size:11px;border:1px solid var(--bd)}
+.pol.bullish{color:#f85149;border-color:#f85149}.pol.bearish{color:#3fb950;border-color:#3fb950}.pol.mixed{color:var(--warn);border-color:var(--warn)}.pol.neutral{color:var(--mut)}
+.mut{color:var(--mut);font-size:12px}
+.title{font-weight:600;margin:4px 0}
+.body{white-space:pre-wrap;word-break:break-word;margin:4px 0;max-height:9em;overflow:hidden}
+.body.open{max-height:none}
+.llm-box{background:var(--panel2);border-left:2px solid var(--acc);padding:5px 8px;margin:5px 0;border-radius:4px;font-size:12px}
+.thumbs{display:flex;gap:6px;flex-wrap:wrap;margin:4px 0}
+.thumbs img{max-height:84px;max-width:140px;border-radius:4px;border:1px solid var(--bd);object-fit:cover}
+.chips{display:flex;gap:5px;flex-wrap:wrap;margin:4px 0}
+.chip{background:var(--panel2);border:1px solid var(--bd);border-radius:10px;padding:0 8px;font-size:12px}
+.chip.L1,.chip.L2{border-color:var(--acc);color:#9ccaff}
+.chip.sec,.chip.evk{color:var(--mut);cursor:pointer}
+.up{color:#f85149}.down{color:#3fb950}
+.actions{display:flex;gap:5px;flex-wrap:wrap;margin-top:4px}
+.actions button{padding:1px 7px;font-size:12px}
+.actions button.ver.active{border-color:var(--acc);background:#1f6feb33;color:#fff}
+.dups,.notebox{margin:6px 0 0 10px;padding:6px 8px;border-left:2px solid var(--bd);font-size:12px;color:var(--mut);background:var(--panel2);border-radius:4px}
+.notebox{display:none;gap:6px;flex-wrap:wrap;align-items:center}
+.inbox{display:none;background:var(--panel);border:1px solid var(--acc);border-radius:6px;padding:10px;margin-bottom:10px}
+.inbox.open{display:block}
+.dropzone{border:1px dashed var(--bd);border-radius:5px;padding:8px;text-align:center;color:var(--mut);cursor:pointer;margin:6px 0}
+.dropzone:hover{border-color:var(--acc)}
+table{border-collapse:collapse;width:100%}
+th,td{border-bottom:1px solid var(--bd);padding:5px 8px;text-align:left;vertical-align:middle}
+th{color:var(--mut);font-weight:600}
+.pad{padding:14px;max-width:1280px}
+.form{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:10px 0;background:var(--panel);padding:10px;border:1px solid var(--bd);border-radius:6px}
+.form label{display:flex;flex-direction:column;gap:2px;font-size:12px;color:var(--mut)}
+.sectors{display:flex;gap:8px;flex-wrap:wrap;grid-column:1/-1}
+.rec{padding:1px 6px;border-radius:4px;font-size:11px;font-weight:600}
+.rec.PROMOTE{background:#22c55e33;color:#3fb950}.rec.DEMOTE,.rec.MUTE{background:#f8514933;color:#f85149}.rec.KEEP{background:#58a6ff22;color:#58a6ff}.rec.INSUFFICIENT_DATA{background:#8b96a522;color:var(--mut)}
+.toast{position:fixed;bottom:16px;right:16px;background:#1f6feb;color:#fff;padding:8px 14px;border-radius:6px;display:none;z-index:99}
+</style>
+</head>
+<body>
+<header>
+  <h1>🛰️ StreetWire 路边社</h1>
+  <div class="lights" id="lights"></div>
+  <span class="mut" id="fetchProg"></span>
+  <span class="mut" id="loginProg"></span>
+  <select id="fetchPlat">
+    <option value="all">全部平台</option>
+    <option value="official">T0 官方公告/Fed/SEC</option>
+    <option value="cls">财联社</option>
+    <option value="wscn">华尔街见闻</option>
+    <option value="jin10">金十数据</option>
+    <option value="truth_social">Truth Social</option>
+    <option value="telegram">Telegram</option>
+    <option value="rss">产业 RSS</option>
+    <option value="x">X (Twitter)</option>
+    <option value="xueqiu">雪球</option>
+  </select>
+  <label class="mut" style="display:flex;align-items:center;gap:4px;white-space:nowrap;cursor:pointer"><input type="checkbox" id="fAutoLogin" checked> 失效自动弹登录</label>
+  <button class="primary" id="btnFetch">立即拉取</button>
+  <button id="btnToggleInbox">📥 投喂小作文</button>
+  <button id="btnEnrich">🤖 结构化加工</button>
+  <button id="btnExport">导出简报 MD</button>
+</header>
+<div id="banner"></div>
+<nav>
+  <button class="on" data-tab="feed">信息流</button>
+  <button data-tab="sources">信源管理</button>
+  <button data-tab="todo">排行榜与复盘</button>
+</nav>
+
+<section class="tab on" id="tab-feed">
+ <div id="feed-wrap">
+  <aside>
+   <h4>可信等级</h4><div id="fTiers"></div>
+   <h4>平台</h4><div id="fPlats"></div>
+   <h4>相关性</h4>
+   <select id="fBucket" style="width:100%"><option value="all">全部</option><option value="holdings">🎯 仅 L1+L2 持仓</option><option value="watch">📌 观察池与核心</option><option value="macro">🌍 宏观先导</option></select>
+   <h4>时间窗</h4>
+   <select id="fSince" style="width:100%"><option value="6">6 小时</option><option value="24" selected>24 小时</option><option value="72">3 天</option><option value="168">7 天</option><option value="720">30 天</option></select>
+   <h4>多空倾向</h4>
+   <select id="fPolarity" style="width:100%"><option value="">全部</option><option value="bullish">偏多 bullish</option><option value="bearish">偏空 bearish</option><option value="mixed">分歧 mixed</option><option value="neutral">中性 neutral</option></select>
+   <h4>排序</h4>
+   <select id="fSort" style="width:100%"><option value="time">最新时间</option><option value="score">重要度</option></select>
+   <h4>选项</h4>
+   <label><input type="checkbox" id="fCollapse" checked> 折叠重复搬运</label>
+   <label><input type="checkbox" id="fUnread"> 仅看未读</label>
+   <label><input type="checkbox" id="fStar"> 仅看标星</label>
+   <p class="mut" id="snapInfo" style="margin-top:14px"></p>
+   <p class="mut" id="llmInfo"></p>
+  </aside>
+  <main>
+   <div class="inbox" id="inboxBox">
+     <div class="row" style="margin-bottom:6px">
+       <b>📥 微信 / 人工小作文收件箱</b>
+       <span class="mut" id="ocrCap"></span>
+       <input id="inTitle" placeholder="可选标题" style="width:180px">
+       <input id="inAuthor" placeholder="来源群/发帖人" value="微信小作文" style="width:130px">
+       <select id="inTier"><option value="T3" selected>T3</option><option value="T2">T2</option><option value="T1">T1</option></select>
+     </div>
+     <textarea id="inText" rows="4" style="width:100%" placeholder="直接粘贴微信群文字，或在此区域 Ctrl+V 粘贴微信群截图自动 OCR 识别..."></textarea>
+     <div class="dropzone" id="inDrop">点击选择截图或 Ctrl+V 粘贴截图（调用本地 WinRT OCR，零上传云端）<input type="file" id="inFile" accept="image/*" style="display:none"></div>
+     <div class="row"><span class="mut" id="inMediaInfo" style="flex:1"></span><button class="primary" id="inSubmit">写入信息流并穿透持仓</button></div>
+   </div>
+   <div class="toolbar">
+     <input id="q" placeholder="全文搜索（≥3 字走 FTS5，回车）">
+     <span id="evFilterBox" style="display:none"><span class="chip evk" id="evFilterTag"></span> <button id="evFilterClr">清除事件过滤</button></span>
+     <span class="mut" id="total"></span>
+   </div>
+   <div id="feed"></div>
+   <div style="text-align:center;margin:10px"><button id="more" style="display:none">加载更多</button></div>
+  </main>
+ </div>
+</section>
+
+<section class="tab" id="tab-sources"><div class="pad">
+  <div class="row" style="margin-bottom:10px">
+    <button class="primary btnLoginPlat" data-p="x">🔑 打开原生 Chrome 登录 X</button>
+    <button class="btnLoginPlat" data-p="xueqiu">🔑 打开原生 Chrome 登录雪球</button>
+    <span class="mut">网页点击后会自动在本机弹出隔离原生 Chrome；完成登录并直接关闭该 Chrome 窗口，系统将自动校验并重拉。</span>
+  </div>
+  <table id="srcTable"><thead><tr><th>启用</th><th>ID</th><th>平台</th><th>名称 / handle</th><th>等级</th><th>模式</th><th>状态</th><th>条数(7d/总)</th><th>证实/证伪/噪音</th><th>操作</th></tr></thead><tbody></tbody></table>
+  <h3>新增 / 编辑信源</h3>
+  <div class="form" id="srcForm">
+    <label>平台<select id="sfPlatform">
+      <option value="x">x</option><option value="xueqiu">xueqiu</option><option value="cls">cls</option>
+      <option value="official">official</option><option value="truth_social">truth_social</option>
+      <option value="telegram">telegram</option><option value="wscn">wscn</option>
+      <option value="jin10">jin10</option><option value="rss">rss</option><option value="manual">manual</option>
+    </select></label>
+    <label>Handle / UID / URL<input id="sfHandle" placeholder="X 不带@；雪球填数字UID"></label>
+    <label>显示名称<input id="sfName"></label>
+    <label>可信等级<select id="sfTier"></select></label>
+    <label>模式<select id="sfMode"><option>daily</option><option>on_demand</option></select></label>
+    <label>每次最多条数<input id="sfMax" type="number" value="20" min="1" max="200"></label>
+    <label style="grid-column:span 2">备注<input id="sfNote"></label>
+    <div class="sectors" id="sfSectors"></div>
+    <div><button class="primary" id="sfSave">保存信源</button> <button id="sfClear">清空</button></div>
+  </div>
+</div></section>
+
+<section class="tab" id="tab-todo"><div class="pad">
+  <h3>🏆 三期信源胜率排行榜与自动升降级建议</h3>
+  <table id="leaderTable"><thead><tr><th>信源</th><th>平台</th><th>Tier</th><th>30d/7d/总</th><th>证实/伪/噪</th><th>命中率</th><th>噪音率</th><th>共振/首发</th><th>建议</th><th>操作</th></tr></thead><tbody></tbody></table>
+  <h3 style="margin-top:18px">📋 高价值信源 Backlog（可勾选与备注并写回 SSOT）</h3>
+  <table id="todoTable"><thead><tr><th>完成</th><th>优先级</th><th>信源</th><th>说明与人工备注</th><th>操作</th></tr></thead><tbody></tbody></table>
+  <h3 style="margin-top:18px">⭐ 已标星条目</h3><div id="starList"></div>
+</div></section>
+<div class="toast" id="toast"></div>
+
+<script>
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const PLAT={x:'X',xueqiu:'雪球',cls:'财联社',official:'T0官方',truth_social:'Truth',telegram:'TG',wscn:'见闻',jin10:'金十',rss:'RSS',manual:'人工'};
+const POL={bullish:'偏多',bearish:'偏空',mixed:'分歧',neutral:'中性'};
+const safeUrl=u=>{const s=String(u||'').trim();return (/^https?:\/\/\S+$/i.test(s)||/^\/media\/[A-Za-z0-9_\-]+\.(png|jpg|jpeg|webp|bmp)$/.test(s))?s:'';};
+const HANDLE_HINTS={
+  x:'X handle（不含 @，1-15位）',xueqiu:'雪球数字 UID（4-12位）',cls:'固定 telegraph',
+  official:'ah_announcements / fed_rss / sec_edgar',truth_social:'Truth Social 用户名',
+  telegram:'公开频道名（不含 @）',wscn:'见闻频道（如 global-channel）',jin10:'固定 flash',
+  rss:'完整 http(s):// RSS 或 Atom URL',manual:'自定义收件箱标识'
+};
+let CFG={tier_definitions:{},llm:{},ocr:{}}, offset=0, PAGE=40, polling=null, loginPoll=null, enrichPoll=null, activeEventKey='', inboxMedia=[];
+
+async function api(method,path,body){
+  const opt={method,headers:{}};
+  if(body!==undefined||method!=='GET'){opt.headers['Content-Type']='application/json';opt.body=JSON.stringify(body||{});}
+  const r=await fetch(path,opt); const j=await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(j.error||('HTTP '+r.status));
+  return j;
+}
+function toast(m){const t=$('#toast');t.textContent=m;t.style.display='block';clearTimeout(toast.h);toast.h=setTimeout(()=>t.style.display='none',3800);}
+function rel(iso){const d=new Date(iso);const s=(Date.now()-d)/1000;if(s<60)return'刚刚';if(s<3600)return Math.floor(s/60)+'分钟前';if(s<86400)return Math.floor(s/3600)+'小时前';return Math.floor(s/86400)+'天前';}
+function tierBadge(t){const d=CFG.tier_definitions[t]||{};return `<span class="badge" style="background:${esc(d.color||'#666')}" title="${esc(d.label||'')}">${esc(t)}</span>`;}
+
+$$('nav button').forEach(b=>b.onclick=()=>{$$('nav button').forEach(x=>x.classList.toggle('on',x===b));$$('.tab').forEach(t=>t.classList.toggle('on',t.id==='tab-'+b.dataset.tab));
+  if(b.dataset.tab==='sources')loadSources(); if(b.dataset.tab==='todo')loadTodo();});
+
+/* ---------- stats / health ---------- */
+async function loadStats(){
+  const s=await api('GET','/api/stats'); const L=$('#lights'); L.innerHTML='';
+  const trips=[];
+  Object.entries(s.platforms).forEach(([p,v])=>{
+    const tip=(v.last_error||'')+' 上次同步 '+(v.last_fetched_at||'-');
+    L.insertAdjacentHTML('beforeend',`<span class="light" title="${esc(tip)}"><span class="dot ${esc(v.circuit_state)}"></span>${esc(PLAT[p]||p)} <span class="mut">${v.last_fetched_at?rel(v.last_fetched_at):'未同步'}</span></span>`);
+    if(v.circuit_state.startsWith('TRIPPED'))trips.push([p,v]);
+  });
+  L.insertAdjacentHTML('beforeend',`<span class="light">未读 ${s.unread} · 24h ${s.last24h} · 持仓 ${s.holdings_last24h}</span>`);
+  const b=$('#banner');
+  if(trips.length){b.style.display='block';b.innerHTML=trips.map(([p,v])=>`🔴 ${esc(PLAT[p]||p)}：${esc(v.last_error||'已熔断')}${(p==='x'||p==='xueqiu')?` <button class="primary btnLoginPlat" data-p="${esc(p)}" style="margin-left:8px;padding:3px 9px">🔑 打开原生 Chrome 登录 ${esc(PLAT[p]||p)}</button>`:'（处理后在“信源管理”重置熔断）'}`).join('<br>');}
+  else b.style.display='none';
+  $('#snapInfo').textContent=s.snapshot_generated_at?('Price-In 快照：'+s.snapshot_generated_at):'无 Price-In 快照';
+}
+
+/* ---------- feed ---------- */
+function params(){
+  const p=new URLSearchParams();
+  const tiers=$$('.fTier:checked').map(x=>x.value); p.set('tiers',tiers.length?tiers.join(','):'none');
+  const pl=$$('.fPlat:checked').map(x=>x.value); p.set('platforms',pl.length?pl.join(','):'none');
+  p.set('bucket',$('#fBucket').value); p.set('since_hours',$('#fSince').value); p.set('sort',$('#fSort').value);
+  if($('#fPolarity').value)p.set('polarity',$('#fPolarity').value);
+  if(activeEventKey)p.set('event_key',activeEventKey);
+  p.set('collapse_dups',$('#fCollapse').checked?'1':'0'); if($('#fUnread').checked)p.set('only_unread','1'); if($('#fStar').checked)p.set('only_starred','1');
+  const q=$('#q').value.trim(); if(q)p.set('q',q);
+  p.set('limit',PAGE); p.set('offset',offset); return p;
+}
+function symChip(s){
+  const pc=s.price_ctx; let extra=''; const tipParts=['匹配：'+(s.keyword||'-')];
+  if(pc){
+    if(pc.price!=null)tipParts.push('现价 '+pc.price);
+    if(pc.pct!=null){const c=pc.pct>=0?'up':'down';extra=` <span class="${c}">${pc.pct>=0?'+':''}${Number(pc.pct).toFixed(2)}%</span>`;}
+    if(pc.signal)tipParts.push(pc.signal);
+  }
+  return `<span class="chip ${esc(s.bucket)}" title="${esc(tipParts.join(' | '))}">${esc(s.display||s.name)} [${esc(s.bucket)}]${extra}</span>`;
+}
+function cardHtml(it){
+  const long=(it.clean_text||'').split('\n').length>6||(it.clean_text||'').length>420;
+  const color=(CFG.tier_definitions[it.source_tier]||{}).color||'#444';
+  const syms=(it.symbols||[]).map(symChip).join('');
+  const secs=(it.sectors||[]).map(s=>`<span class="chip sec">${esc(s)}</span>`).join('');
+  const ver={confirmed:'✅已证实',refuted:'❌已证伪',noise:'🗑️噪音'}[it.verify_status]||'';
+  const showTitle=it.title&&!(it.clean_text||'').startsWith('【'+it.title+'】');
+  const vb=(k,lbl)=>`<button class="ver ${it.verify_status===k?'active':''}" data-v="${k}">${lbl}</button>`;
+  const lp=it.llm_payload||{};
+  const polHtml=it.llm_polarity?`<span class="pol ${esc(it.llm_polarity)}">${esc(POL[it.llm_polarity]||it.llm_polarity)}</span>`:'';
+  const evHtml=it.llm_event_key?`<span class="chip evk" data-ev="${esc(it.llm_event_key)}">#${esc(it.llm_event_key)}</span>`:'';
+  const llmHtml=it.llm_summary?`<div class="llm-box"><b>${it.llm_status==='done'?'🤖 AI 摘要':'⚙️ 结构化摘要'}：</b>${esc(it.llm_summary)}${lp.verification_criteria?`<div class="mut">✅ 验证：${esc(lp.verification_criteria)}<br>❌ 证伪：${esc(lp.falsification_criteria||'')}</div>`:''}</div>`:'';
+  const imgs=(it.media_urls||[]).map(safeUrl).filter(Boolean).slice(0,4).map(u=>`<a target="_blank" rel="noopener noreferrer" href="${esc(u)}"><img src="${esc(u)}" loading="lazy" onerror="this.outerHTML='[图]'"></a>`).join('');
+  const mainUrl=safeUrl(it.url), evUrl=safeUrl(it.evidence_url);
+  return `<div class="card ${it.is_read?'read':''}" data-id="${it.id}" style="border-left-color:${esc(color)}">
+   <div class="row">${tierBadge(it.source_tier)}<b>${esc(PLAT[it.platform]||it.platform)}</b><span>${esc(it.author_name)}</span>${polHtml}
+    <span class="mut" title="${esc(it.published_at)}">${esc(it.published_at.slice(5,16).replace('T',' '))} · ${rel(it.published_at)}</span>
+    ${it.cluster_size>1?`<button class="dupBtn">🔗 ${it.cluster_source_count}源/${it.cluster_size}条</button>`:''}
+    <span class="mut" style="margin-left:auto">score ${it.importance_score}</span>${ver?`<span>${ver}</span>`:''}</div>
+   ${showTitle?`<div class="title">${esc(it.title)}</div>`:''}
+   ${llmHtml}
+   <div class="body">${esc(it.clean_text)}</div>${long?'<a href="#" class="expand mut">展开/折叠</a>':''}
+   ${imgs?`<div class="thumbs">${imgs}</div>`:''}
+   <div class="chips">${syms}${secs}${evHtml}</div>
+   ${it.user_note||evUrl?`<div class="mut">📝 ${esc(it.user_note||'')} ${evUrl?`<a target="_blank" rel="noopener noreferrer" href="${esc(evUrl)}">[佐证链接]</a>`:''}</div>`:''}
+   <div class="dups" style="display:none"></div>
+   <div class="notebox"><input class="nbNote" placeholder="审计备注 / 核验笔记" value="${esc(it.user_note||'')}" style="flex:1"><input class="nbUrl" placeholder="佐证 URL" value="${esc(it.evidence_url||'')}" style="width:240px"><button class="nbSave primary">保存备注</button></div>
+   <div class="actions">
+    ${mainUrl?`<a target="_blank" rel="noopener noreferrer" href="${esc(mainUrl)}"><button>↗ 原文</button></a>`:''}
+    <button class="star">${it.is_starred?'★ 已标星':'☆ 标星'}</button>
+    <button class="read">${it.is_read?'↺ 标未读':'✓ 已读'}</button>
+    <button class="noteBtn">📝 备注</button>
+    <button class="copy">📋 复制给AI</button>
+    ${vb('confirmed','✅证实')}${vb('refuted','❌证伪')}${vb('noise','🗑️噪音')}
+   </div></div>`;
+}
+const ITEMS={};
+async function loadFeed(append){
+  if(!append){offset=0;$('#feed').innerHTML='';}
+  const j=await api('GET','/api/items?'+params().toString());
+  j.items.forEach(it=>{ITEMS[it.id]=it;$('#feed').insertAdjacentHTML('beforeend',cardHtml(it));});
+  $('#total').textContent=`共 ${j.total} 条`;
+  offset+=j.items.length; $('#more').style.display=offset<j.total?'inline-block':'none';
+  if(!j.items.length&&!append)$('#feed').innerHTML='<p class="mut">暂无条目。可点击右上角“立即拉取”，或调整筛选条件。</p>';
+}
+$('#feed').addEventListener('click',async e=>{
+  const t=e.target;
+  if(t.classList.contains('evk')){activeEventKey=t.dataset.ev;$('#evFilterTag').textContent='事件: '+activeEventKey;$('#evFilterBox').style.display='inline';loadFeed();return;}
+  const card=t.closest('.card'); if(!card)return; const id=+card.dataset.id, it=ITEMS[id];
+  try{
+    if(t.classList.contains('expand')){e.preventDefault();card.querySelector('.body').classList.toggle('open');}
+    else if(t.classList.contains('star')){const r=await api('PATCH','/api/items/'+id,{is_starred:!it.is_starred});ITEMS[id]=r.item;card.outerHTML=cardHtml(r.item);}
+    else if(t.classList.contains('read')){const r=await api('PATCH','/api/items/'+id,{is_read:!it.is_read});ITEMS[id]=r.item;card.outerHTML=cardHtml(r.item);loadStats();}
+    else if(t.classList.contains('noteBtn')){const nb=card.querySelector('.notebox');nb.style.display=nb.style.display==='flex'?'none':'flex';}
+    else if(t.classList.contains('nbSave')){const r=await api('PATCH','/api/items/'+id,{user_note:card.querySelector('.nbNote').value,evidence_url:card.querySelector('.nbUrl').value});ITEMS[id]=r.item;card.outerHTML=cardHtml(r.item);toast('已保存备注与佐证');}
+    else if(t.classList.contains('ver')){const next=it.verify_status===t.dataset.v?'unverified':t.dataset.v;const r=await api('PATCH','/api/items/'+id,{verify_status:next});ITEMS[id]=r.item;card.outerHTML=cardHtml(r.item);toast(next==='unverified'?'已撤销审计标记':'已记录审计结果');}
+    else if(t.classList.contains('copy')){
+      const syms=(it.symbols||[]).map(s=>s.display+'['+s.bucket+']').join('、')||'-';
+      const txt=`【StreetWire｜${it.source_tier}｜${PLAT[it.platform]||it.platform} ${it.author_name}｜${it.published_at}】\n标的：${syms}\n正文：${it.clean_text}\n原文：${it.url||'-'}\n（未证实信息，仅供查证）`;
+      await navigator.clipboard.writeText(txt); toast('已复制，可直接贴给 AI 核验');
+    }else if(t.classList.contains('dupBtn')){
+      const box=card.querySelector('.dups'); if(box.style.display==='block'){box.style.display='none';return;}
+      const j=await api('GET','/api/items/'+id+'/duplicates');
+      box.innerHTML=j.items.map(d=>{const du=safeUrl(d.url);return `<div>${tierBadge(d.source_tier)} ${esc(PLAT[d.platform]||d.platform)} ${esc(d.author_name)} · ${esc(d.published_at.slice(5,16).replace('T',' '))} ${du?`<a target="_blank" rel="noopener noreferrer" href="${esc(du)}">原文</a>`:''}</div>`;}).join('')||'无';
+      box.style.display='block';
+    }
+  }catch(err){toast('操作失败：'+err.message);}
+});
+$('#more').onclick=()=>loadFeed(true);
+$('#evFilterClr').onclick=()=>{activeEventKey='';$('#evFilterBox').style.display='none';loadFeed();};
+['#fBucket','#fSince','#fPolarity','#fSort','#fCollapse','#fUnread','#fStar'].forEach(s=>$(s).onchange=()=>loadFeed());
+$('#q').addEventListener('keydown',e=>{if(e.key==='Enter')loadFeed();});
+
+/* ---------- inbox + OCR ---------- */
+$('#btnToggleInbox').onclick=()=>$('#inboxBox').classList.toggle('open');
+$('#inDrop').onclick=()=>$('#inFile').click();
+async function handleOcrFile(file){
+  if(!file)return;
+  toast('正在执行本地 OCR 识别...');
+  const reader=new FileReader();
+  reader.onload=async()=>{
+    try{
+      const res=await api('POST','/api/inbox/ocr',{filename:file.name||'paste.png',image_base64:reader.result});
+      const box=$('#inText'); box.value=(box.value?(box.value+'\n'):'')+(res.text||'');
+      if(res.media_url)inboxMedia.push(res.media_url);
+      $('#inMediaInfo').textContent=`已附截图 ${inboxMedia.length} 张（${res.engine} 识别完成）`;
+      toast('本地 OCR 完成，请确认正文后入库');
+    }catch(err){toast('OCR 失败：'+err.message);}
+  };
+  reader.readAsDataURL(file);
+}
+$('#inFile').onchange=e=>handleOcrFile(e.target.files[0]);
+$('#inboxBox').addEventListener('paste',e=>{
+  const item=[...(e.clipboardData?.items||[])].find(x=>x.type.startsWith('image/'));
+  if(item){e.preventDefault();handleOcrFile(item.getAsFile());}
+});
+$('#inSubmit').onclick=async()=>{
+  try{
+    const r=await api('POST','/api/inbox',{title:$('#inTitle').value,author:$('#inAuthor').value,tier:$('#inTier').value,text:$('#inText').value,media_urls:inboxMedia});
+    toast(r.counts.dup_folded>0?`已折叠归并至主条目 #${r.item?.dup_of_id||''}`:`投喂成功：新增 ${r.counts.new} 条`);
+    $('#inTitle').value='';$('#inText').value='';inboxMedia=[];$('#inMediaInfo').textContent='';
+    await Promise.all([loadStats(),loadFeed()]);
+  }catch(err){toast('投喂失败：'+err.message);}
+};
+
+/* ---------- fetch / enrich / export ---------- */
+async function startLogin(platform,autoRefetch=true){
+  try{
+    await api('POST','/api/login',{platform,auto_refetch:autoRefetch});
+    toast(`已弹出原生 Chrome 登录 ${PLAT[platform]||platform}，完成后请直接关闭 Chrome 窗口`);
+    pollLogin();
+  }catch(e){toast(e.message);}
+}
+function pollLogin(){
+  if(loginPoll)return;
+  const tick=async()=>{
+    const j=await api('GET','/api/login/status'); const s=j.state;
+    $$('.btnLoginPlat').forEach(b=>b.disabled=s.running);
+    $('#loginProg').textContent=s.running?`🔑 ${s.message||('等待登录 '+(s.platform||''))}`:'';
+    if(!s.running){
+      clearInterval(loginPoll); loginPoll=null;
+      await loadStats();
+      if(s.status==='SUCCESS'){
+        toast('✅ '+(s.message||'登录成功'));
+        if(s.auto_refetch){toast(`已自动触发 ${PLAT[s.platform]||s.platform} 重拉`); pollFetch();}
+        else loadFeed();
+      }else if(s.status && s.status!=='IDLE'){
+        toast('⚠️ '+(s.message||'登录未完成'));
+      }
+    }
+  };
+  tick();
+  loginPoll=setInterval(tick,1500);
+}
+document.addEventListener('click',e=>{const b=e.target.closest('.btnLoginPlat');if(b)startLogin(b.dataset.p,true);});
+
+async function startFetch(platform,sourceId){
+  try{await api('POST','/api/fetch',{platform:platform||'all',source_id:sourceId||null,auto_login:$('#fAutoLogin').checked});toast('已开始拉取');pollFetch();}
+  catch(e){toast(e.message);}
+}
+$('#btnFetch').onclick=()=>startFetch($('#fetchPlat').value);
+function pollFetch(){
+  if(polling)return;
+  polling=setInterval(async()=>{
+    const j=await api('GET','/api/fetch/status'); const s=j.state;
+    $('#btnFetch').disabled=s.running;
+    $('#fetchProg').textContent=s.running?`拉取中 ${s.done}/${s.total||'?'} ${s.current_source||''}`:'';
+    if(!s.running){clearInterval(polling);polling=null;await Promise.all([loadStats(),loadFeed()]);
+      if(s.auto_login_platform){toast(`检测到 ${PLAT[s.auto_login_platform]||s.auto_login_platform} 登录失效，已自动弹出原生 Chrome 登录窗口`);pollLogin();}
+      else if(s.error)toast('拉取失败：'+s.error); else if(s.last_summary){const t=s.last_summary.totals;toast(`拉取完成：新增 ${t.new} / 折叠 ${t.dup_folded}`);}}
+  },1500);
+}
+function pollEnrich(){
+  if(enrichPoll)return;
+  enrichPoll=setInterval(async()=>{
+    const j=await api('GET','/api/enrich/status'); const s=j.state;
+    $('#btnEnrich').disabled=s.running;
+    if(!s.running){clearInterval(enrichPoll);enrichPoll=null;await loadFeed();
+      if(s.error)toast('加工失败：'+s.error);
+      else if(s.last_result){const r=s.last_result;toast(r.status==='NO_API_KEY'?(r.message||'未配置 LLM Key'):`加工完成(${r.mode})：处理 ${r.processed} 条`);}}
+  },1200);
+}
+$('#btnEnrich').onclick=async()=>{
+  try{
+    const mode=CFG.llm?.has_api_key?'llm':'rule';
+    await api('POST','/api/enrich',{mode,limit:20,min_score:40});
+    toast(mode==='llm'?'已启动 LLM 结构化加工':'未配置 LLM Key，已启动规则结构化加工');
+    pollEnrich();
+  }catch(e){toast(e.message);}
+};
+$('#btnExport').onclick=async()=>{try{const r=await api('POST','/api/export',{hours:24});toast(`已导出 ${r.count} 条 → ${r.path}`);}catch(e){toast(e.message);}};
+
+/* ---------- sources ---------- */
+let SRC=[];
+$('#sfPlatform').onchange=()=>{$('#sfHandle').placeholder=HANDLE_HINTS[$('#sfPlatform').value]||'';};
+async function loadSources(){
+  const j=await api('GET','/api/sources'); SRC=j.sources; const tb=$('#srcTable tbody'); tb.innerHTML='';
+  SRC.forEach(s=>{
+    const st=s.stats;
+    tb.insertAdjacentHTML('beforeend',`<tr data-id="${esc(s.id)}">
+     <td><input type="checkbox" class="sEn" ${s.enabled?'checked':''}></td><td>${esc(s.id)}</td><td>${esc(PLAT[s.platform]||s.platform)}</td>
+     <td>${esc(s.name)}<div class="mut">${esc(s.handle)}</div></td>
+     <td><select class="sTier">${Object.keys(CFG.tier_definitions).map(t=>`<option ${t===s.tier?'selected':''}>${t}</option>`).join('')}</select></td>
+     <td>${esc(s.mode)}</td>
+     <td><span class="dot ${esc(s.circuit_state)}" style="display:inline-block"></span> ${esc(s.circuit_state)}<div class="mut">${esc(s.last_error||'')}</div></td>
+     <td>${st.last7d}/${st.total}</td><td>${st.confirmed}/${st.refuted}/${st.noise}</td>
+     <td><button class="sPull">单拉</button> <button class="sReset">重置熔断</button> <button class="sEdit">编辑</button> <button class="sDel">删除</button></td></tr>`);
+  });
+}
+$('#srcTable').addEventListener('click',async e=>{
+  const tr=e.target.closest('tr[data-id]'); if(!tr)return; const id=tr.dataset.id, s=SRC.find(x=>x.id===id);
+  try{
+    if(e.target.classList.contains('sPull'))startFetch(null,id);
+    else if(e.target.classList.contains('sReset')){await api('POST',`/api/sources/${id}/reset-circuit`,{});toast('已重置');loadSources();loadStats();}
+    else if(e.target.classList.contains('sDel')){if(confirm('确认删除信源 '+id+' ？（历史条目保留）')){await api('DELETE','/api/sources/'+id);if($('#sfHandle').dataset.id===id)delete $('#sfHandle').dataset.id;loadSources();loadStats();}}
+    else if(e.target.classList.contains('sEdit')){
+      $('#sfPlatform').value=s.platform;$('#sfPlatform').onchange();$('#sfHandle').value=s.handle;$('#sfName').value=s.name;$('#sfTier').value=s.tier;
+      $('#sfMode').value=s.mode;$('#sfMax').value=s.max_items_per_run;$('#sfNote').value=s.note||'';
+      $$('.sfSec').forEach(c=>c.checked=(s.sectors||[]).includes(c.value)); $('#sfHandle').dataset.id=s.id; window.scrollTo(0,document.body.scrollHeight);
+    }
+  }catch(err){toast(err.message);}
+});
+$('#srcTable').addEventListener('change',async e=>{
+  const tr=e.target.closest('tr[data-id]'); if(!tr)return; const id=tr.dataset.id;
+  try{
+    if(e.target.classList.contains('sEn'))await api('PATCH','/api/sources/'+id,{enabled:e.target.checked});
+    if(e.target.classList.contains('sTier'))await api('PATCH','/api/sources/'+id,{tier:e.target.value});
+    toast('已保存'); loadStats();
+  }catch(err){toast(err.message);loadSources();}
+});
+$('#sfSave').onclick=async()=>{
+  const eid=$('#sfHandle').dataset.id;
+  const body={platform:$('#sfPlatform').value,handle:$('#sfHandle').value.trim().replace(/^@/,''),name:$('#sfName').value.trim(),tier:$('#sfTier').value,
+    mode:$('#sfMode').value,max_items_per_run:+$('#sfMax').value,note:$('#sfNote').value,sectors:$$('.sfSec:checked').map(c=>c.value)};
+  if(!eid)body.enabled=true;
+  if(body.platform==='cls')body.handle='telegraph';
+  if(body.platform==='jin10')body.handle='flash';
+  try{
+    if(eid){await api('PATCH','/api/sources/'+eid,body);delete $('#sfHandle').dataset.id;}else await api('POST','/api/sources',body);
+    toast('已保存并写回 rumor_sources.json');loadSources();loadStats();
+  }catch(e){toast('保存失败：'+e.message);}
+};
+$('#sfClear').onclick=()=>{delete $('#sfHandle').dataset.id;['#sfHandle','#sfName','#sfNote'].forEach(s=>$(s).value='');$$('.sfSec').forEach(c=>c.checked=false);};
+
+/* ---------- leaderboard + todo ---------- */
+async function loadTodo(){
+  const [lb,ij]=await Promise.all([api('GET','/api/leaderboard'),api('GET','/api/items?only_starred=1&collapse_dups=0&limit=100')]);
+  $('#leaderTable tbody').innerHTML=(lb.rows||[]).map(r=>{
+    const hit=r.hit_rate!=null?((r.hit_rate*100).toFixed(0)+'%'):'-';
+    const nr=r.noise_rate!=null?((r.noise_rate*100).toFixed(0)+'%'):'-';
+    const act=(r.recommendation==='PROMOTE'||r.recommendation==='DEMOTE'||r.recommendation==='MUTE')
+      ?`<button class="applyRec" data-id="${esc(r.source_id)}" data-rec="${esc(r.recommendation)}">一键采纳</button>`:'';
+    return `<tr><td>${esc(r.name)}<div class="mut">${esc(r.source_id)}</div></td><td>${esc(PLAT[r.platform]||r.platform)}</td><td>${tierBadge(r.tier)}</td><td>${r.last30d}/${r.last7d}/${r.total}</td><td>${r.confirmed}/${r.refuted}/${r.noise}</td><td>${hit}</td><td>${nr}</td><td>${r.corroborated_count}/${r.first_mover_count}</td><td><span class="rec ${esc(r.recommendation)}" title="${esc(r.recommendation_reason)}">${esc(r.recommendation)}</span></td><td>${act}</td></tr>`;
+  }).join('');
+  $('#todoTable tbody').innerHTML=(CFG.todo_backlog||[]).map((t,i)=>`<tr data-idx="${i}"><td><input type="checkbox" class="blDone" ${t.done?'checked':''}></td><td>${esc(t.priority)}</td><td>${esc(t.name)}<div class="mut">${esc(t.note)}</div></td><td><input class="blNote" value="${esc(t.user_note||'')}" style="width:100%"></td><td><button class="blSave">保存</button></td></tr>`).join('');
+  $('#starList').innerHTML=ij.items.map(it=>`<div class="card">${tierBadge(it.source_tier)} <b>${esc(PLAT[it.platform]||it.platform)}</b> ${esc(it.author_name)} <span class="mut">${esc(it.published_at.slice(0,16).replace('T',' '))}</span> ${esc(it.verify_status)}<div class="body open">${esc(it.clean_text)}</div></div>`).join('')||'<p class="mut">暂无标星条目</p>';
+}
+$('#leaderTable').addEventListener('click',async e=>{
+  if(!e.target.classList.contains('applyRec'))return;
+  try{
+    await api('POST',`/api/sources/${e.target.dataset.id}/apply-recommendation`,{recommendation:e.target.dataset.rec});
+    toast('已采纳评级调整并写回 rumor_sources.json');loadTodo();loadStats();
+  }catch(err){toast(err.message);}
+});
+$('#todoTable').addEventListener('click',async e=>{
+  if(!e.target.classList.contains('blSave'))return;
+  const tr=e.target.closest('tr[data-idx]');
+  try{
+    const r=await api('PATCH','/api/backlog/'+tr.dataset.idx,{done:tr.querySelector('.blDone').checked,user_note:tr.querySelector('.blNote').value});
+    CFG.todo_backlog=r.todo_backlog; toast('已保存待办状态');
+  }catch(err){toast(err.message);}
+});
+
+/* ---------- init ---------- */
+(async function init(){
+  CFG=await api('GET','/api/config');
+  $('#fTiers').innerHTML=Object.entries(CFG.tier_definitions).map(([k,v])=>`<label><input type="checkbox" class="fTier" value="${esc(k)}" checked> ${esc(k)} ${esc(v.label)}</label>`).join('');
+  $$('.fTier').forEach(x=>x.onchange=()=>loadFeed());
+  const plats=(CFG.platforms||Object.keys(PLAT));
+  $('#fPlats').innerHTML=plats.map(p=>`<label><input type="checkbox" class="fPlat" value="${esc(p)}" checked> ${esc(PLAT[p]||p)}</label>`).join('');
+  $$('.fPlat').forEach(x=>x.onchange=()=>loadFeed());
+  $('#sfTier').innerHTML=Object.keys(CFG.tier_definitions).map(t=>`<option>${esc(t)}</option>`).join('');
+  $('#sfSectors').innerHTML='<span class="mut">赛道：</span>'+CFG.sectors.map(s=>`<label style="flex-direction:row;gap:4px"><input type="checkbox" class="sfSec" value="${esc(s)}">${esc(s)}</label>`).join('');
+  $('#ocrCap').textContent=CFG.ocr?.available?`（本机 OCR 就绪：${CFG.ocr.engine}）`:'（未检测到本机 OCR，仅文字）';
+  $('#llmInfo').textContent=CFG.llm?.has_api_key?`LLM 就绪：${CFG.llm.model} (${CFG.llm.key_source})`:'LLM 未配置 Key（可先走零 Token 规则加工）';
+  await Promise.all([loadStats(),loadFeed()]);
+  const [st,es,ls]=await Promise.all([api('GET','/api/fetch/status'),api('GET','/api/enrich/status'),api('GET','/api/login/status')]);
+  if(st.state.running)pollFetch();
+  if(es.state.running)pollEnrich();
+  if(ls.state.running)pollLogin();
+  setInterval(loadStats,60000);
+})();
+</script>
+</body>
+</html>

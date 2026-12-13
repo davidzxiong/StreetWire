@@ -1,0 +1,8 @@
+secrets/
+output/intel_history.db*
+output/inbox_images/
+output/scheduler.log
+__pycache__/
+*.pyc
+rumor_sources.json.bak
+rumor_sources.json.tmp
