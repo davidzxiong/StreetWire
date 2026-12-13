@@ -1,7 +1,9 @@
 secrets/
-output/intel_history.db*
-output/inbox_images/
-output/scheduler.log
+
+# 运行产物：数据库、简报、快照、日志、投喂图片一律不入库，仅保留目录占位
+output/*
+!output/.gitkeep
+
 __pycache__/
 *.pyc
 rumor_sources.json.bak
